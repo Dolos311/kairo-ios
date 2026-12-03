@@ -115,9 +115,150 @@ enum WebViewFactory {
                 """,
             injectionTime: .atDocumentStart, forMainFrameOnly: false))
         controller.addUserScript(FingerprintScript.userScript(for: fingerprint, seed: seed))
+        let httpsOnly = UserDefaults.standard.object(forKey: "httpsOnly") as? Bool ?? true
+        if httpsOnly {
+            controller.addUserScript(WKUserScript(
+                source: httpsUpgradeScriptSource(),
+                injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        }
         controller.addUserScript(WKUserScript(
             source: SwitchDiagnostics.metadataObserverScriptSource(),
             injectionTime: .atDocumentStart, forMainFrameOnly: false))
+    }
+
+    /// 强化 HTTPS 防护脚本（v0.7.3）：
+    /// 1. 注入 CSP `upgrade-insecure-requests`，提示 WebKit 自动升级页面内图片、样式、脚本等明文子资源；
+    /// 2. 拦截 `fetch`、`XMLHttpRequest`、`WebSocket` 与 `navigator.sendBeacon` 的明文 `http://` / `ws://`（排除 `localhost` / `127.0.0.1` / `[::1]`），升级为 `https://` / `wss://`；
+    /// 3. 对动态插入或修改的 `img` / `script` / `link` / `iframe` / `video` / `audio` / `source` / `form` 升级 `src` / `href` / `action`。
+    /// 边界说明：WebKit 公开 API 无法在 `atDocumentStart` 脚本运行前拦截 HTML 预解析器发起的极早期标签请求，亦无法改写未受 CSP 覆盖的第三方样式内联 `url(http://...)`；完整系统级兜底仍需系统网络扩展。
+    nonisolated static func httpsUpgradeScriptSource() -> String {
+        """
+        (function(){
+          "use strict";
+          if (window.__kairoHTTPSUpgradeInstalled) { return; }
+          window.__kairoHTTPSUpgradeInstalled = true;
+          function injectCSP() {
+            try {
+              if (!document.head || document.querySelector('meta[http-equiv="Content-Security-Policy"][content*="upgrade-insecure-requests"]')) { return; }
+              var m = document.createElement("meta");
+              m.setAttribute("http-equiv", "Content-Security-Policy");
+              m.setAttribute("content", "upgrade-insecure-requests");
+              document.head.insertBefore(m, document.head.firstChild);
+            } catch (_) {}
+          }
+          if (document.head) { injectCSP(); }
+          else if (document.readyState === "loading") { document.addEventListener("DOMContentLoaded", injectCSP, { once: true }); }
+          function isLoopbackHost(host) {
+            var h = String(host || "").toLowerCase();
+            return h === "localhost" || h === "127.0.0.1" || h === "[::1]" || h === "::1";
+          }
+          function upgradeURL(raw, allowWS) {
+            try {
+              var u = new URL(String(raw || ""), window.location.href);
+              if (isLoopbackHost(u.hostname)) { return String(raw); }
+              if (u.protocol === "http:") {
+                u.protocol = "https:";
+                if (u.port === "80") { u.port = ""; }
+                return u.toString();
+              }
+              if (allowWS && u.protocol === "ws:") {
+                u.protocol = "wss:";
+                if (u.port === "80") { u.port = ""; }
+                return u.toString();
+              }
+              return String(raw);
+            } catch (_) { return raw; }
+          }
+          if (typeof window.fetch === "function") {
+            var origFetch = window.fetch;
+            window.fetch = new Proxy(origFetch, {
+              apply: function(target, thisArg, args) {
+                if (args && args.length > 0) {
+                  if (typeof args[0] === "string") {
+                    args[0] = upgradeURL(args[0], false);
+                  } else if (args[0] && typeof args[0].url === "string" && typeof Request === "function") {
+                    var up = upgradeURL(args[0].url, false);
+                    if (up !== args[0].url) { args[0] = new Request(up, args[0]); }
+                  }
+                }
+                return Reflect.apply(target, thisArg, args);
+              }
+            });
+          }
+          if (typeof window.XMLHttpRequest === "function") {
+            var origOpen = XMLHttpRequest.prototype.open;
+            XMLHttpRequest.prototype.open = new Proxy(origOpen, {
+              apply: function(target, thisArg, args) {
+                if (args && args.length >= 2 && typeof args[1] === "string") {
+                  args[1] = upgradeURL(args[1], false);
+                }
+                return Reflect.apply(target, thisArg, args);
+              }
+            });
+          }
+          if (typeof window.WebSocket === "function") {
+            var OrigWS = window.WebSocket;
+            window.WebSocket = new Proxy(OrigWS, {
+              construct: function(target, args, newTarget) {
+                if (args && args.length > 0 && typeof args[0] === "string") {
+                  args[0] = upgradeURL(args[0], true);
+                }
+                return Reflect.construct(target, args, newTarget);
+              }
+            });
+          }
+          if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
+            var origBeacon = navigator.sendBeacon.bind(navigator);
+            navigator.sendBeacon = function(url, data) {
+              return origBeacon(typeof url === "string" ? upgradeURL(url, false) : url, data);
+            };
+          }
+          var subresourceAttrs = ["src", "href", "action"];
+          function upgradeElement(el) {
+            if (!el || typeof el.getAttribute !== "function") { return; }
+            for (var i = 0; i < subresourceAttrs.length; i++) {
+              var attr = subresourceAttrs[i];
+              var val = el.getAttribute(attr);
+              if (val && /^http:\/\//i.test(val)) {
+                var up = upgradeURL(val, false);
+                if (up !== val) { el.setAttribute(attr, up); }
+              }
+            }
+          }
+          if (typeof Element !== "undefined" && Element.prototype && typeof Element.prototype.setAttribute === "function") {
+            var origSetAttr = Element.prototype.setAttribute;
+            Element.prototype.setAttribute = function(name, value) {
+              var lower = String(name || "").toLowerCase();
+              if ((lower === "src" || lower === "href" || lower === "action") && typeof value === "string" && /^http:\/\//i.test(value)) {
+                value = upgradeURL(value, false);
+              }
+              return origSetAttr.call(this, name, value);
+            };
+          }
+          function scanSubresources(root) {
+            try {
+              if (!root || typeof root.querySelectorAll !== "function") { return; }
+              root.querySelectorAll("img[src^='http://'],script[src^='http://'],link[href^='http://'],iframe[src^='http://'],video[src^='http://'],audio[src^='http://'],source[src^='http://'],form[action^='http://']").forEach(upgradeElement);
+            } catch (_) {}
+          }
+          function observeSubresources() {
+            var root = document.documentElement;
+            if (!root || typeof MutationObserver !== "function") { return; }
+            scanSubresources(document);
+            new MutationObserver(function(mutations) {
+              for (var i = 0; i < mutations.length; i++) {
+                var added = mutations[i].addedNodes || [];
+                for (var j = 0; j < added.length; j++) {
+                  upgradeElement(added[j]);
+                  scanSubresources(added[j]);
+                }
+              }
+            }).observe(root, { childList: true, subtree: true });
+          }
+          if (document.readyState === "loading") { document.addEventListener("DOMContentLoaded", observeSubresources, { once: true }); }
+          else { observeSubresources(); }
+        })();
+        """
     }
 
     @available(iOS 17.0, *)
