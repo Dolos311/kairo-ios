@@ -688,6 +688,8 @@ struct ProxyNode: Identifiable, Codable, Equatable {
     // （服务器证书和 SNI 对不上，或自签）。不按它写，TLS 握手就失败。
     // 这是订阅自己的要求，不是我们放宽——小火箭也是这么做的。
     var skipCertVerify: Bool = false
+    /// v0.7.2：默认严格校验证书；仅当订阅要求 skipCertVerify 且用户显式确认后才允许关闭代理 TLS 证书校验。
+    var allowInsecureConfirmed: Bool = false
     // VLESS Reality（2026-12-03 加的，修“所有 VLESS 全超时”）：
     // 很多 VLESS 节点用 Reality——握手看起来和正常网站一模一样，
     // 服务器拿公钥验客户端。没有这三个字段，内核就按普通 TLS
@@ -733,10 +735,100 @@ struct ProxyNode: Identifiable, Codable, Equatable {
             cipher ?? "",
             String(alterId),
             skipCertVerify ? "1" : "0",
+            allowInsecureConfirmed ? "1" : "0",
             realityPublicKey ?? "",
             realityShortID ?? "",
             normFP,
         ].joined(separator: "|")
+    }
+
+    init(
+        id: UUID,
+        label: String,
+        kind: ProxyConfig.Kind,
+        proto: String = "",
+        host: String,
+        port: Int,
+        username: String? = nil,
+        password: String? = nil,
+        uuid: String? = nil,
+        tls: Bool = false,
+        country: String? = nil,
+        credentialRef: String? = nil,
+        needsCore: Bool,
+        latencyMs: Int? = nil,
+        network: String = "tcp",
+        wsPath: String? = nil,
+        wsHost: String? = nil,
+        sni: String? = nil,
+        alpn: [String]? = nil,
+        flow: String? = nil,
+        cipher: String? = nil,
+        alterId: Int = 0,
+        skipCertVerify: Bool = false,
+        allowInsecureConfirmed: Bool = false,
+        realityPublicKey: String? = nil,
+        realityShortID: String? = nil,
+        utlsFingerprint: String? = nil
+    ) {
+        self.id = id
+        self.label = label
+        self.kind = kind
+        self.proto = proto
+        self.host = host
+        self.port = port
+        self.username = username
+        self.password = password
+        self.uuid = uuid
+        self.tls = tls
+        self.country = country
+        self.credentialRef = credentialRef
+        self.needsCore = needsCore
+        self.latencyMs = latencyMs
+        self.network = network
+        self.wsPath = wsPath
+        self.wsHost = wsHost
+        self.sni = sni
+        self.alpn = alpn
+        self.flow = flow
+        self.cipher = cipher
+        self.alterId = alterId
+        self.skipCertVerify = skipCertVerify
+        self.allowInsecureConfirmed = allowInsecureConfirmed
+        self.realityPublicKey = realityPublicKey
+        self.realityShortID = realityShortID
+        self.utlsFingerprint = utlsFingerprint
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        label = try c.decode(String.self, forKey: .label)
+        kind = try c.decode(ProxyConfig.Kind.self, forKey: .kind)
+        proto = try c.decodeIfPresent(String.self, forKey: .proto) ?? ""
+        host = try c.decode(String.self, forKey: .host)
+        port = try c.decode(Int.self, forKey: .port)
+        username = try c.decodeIfPresent(String.self, forKey: .username)
+        password = try c.decodeIfPresent(String.self, forKey: .password)
+        uuid = try c.decodeIfPresent(String.self, forKey: .uuid)
+        tls = try c.decodeIfPresent(Bool.self, forKey: .tls) ?? false
+        country = try c.decodeIfPresent(String.self, forKey: .country)
+        credentialRef = try c.decodeIfPresent(String.self, forKey: .credentialRef)
+        needsCore = try c.decode(Bool.self, forKey: .needsCore)
+        latencyMs = try c.decodeIfPresent(Int.self, forKey: .latencyMs)
+        network = try c.decodeIfPresent(String.self, forKey: .network) ?? "tcp"
+        wsPath = try c.decodeIfPresent(String.self, forKey: .wsPath)
+        wsHost = try c.decodeIfPresent(String.self, forKey: .wsHost)
+        sni = try c.decodeIfPresent(String.self, forKey: .sni)
+        alpn = try c.decodeIfPresent([String].self, forKey: .alpn)
+        flow = try c.decodeIfPresent(String.self, forKey: .flow)
+        cipher = try c.decodeIfPresent(String.self, forKey: .cipher)
+        alterId = try c.decodeIfPresent(Int.self, forKey: .alterId) ?? 0
+        skipCertVerify = try c.decodeIfPresent(Bool.self, forKey: .skipCertVerify) ?? false
+        allowInsecureConfirmed = try c.decodeIfPresent(Bool.self, forKey: .allowInsecureConfirmed) ?? false
+        realityPublicKey = try c.decodeIfPresent(String.self, forKey: .realityPublicKey)
+        realityShortID = try c.decodeIfPresent(String.self, forKey: .realityShortID)
+        utlsFingerprint = try c.decodeIfPresent(String.self, forKey: .utlsFingerprint)
     }
 }
 
