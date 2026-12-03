@@ -13,7 +13,7 @@ struct SettingsView: View {
     @EnvironmentObject private var subscriptionStore: SubscriptionStore
 
     @AppStorage("faceIDLock") private var faceIDLock = false
-    @AppStorage("failClosed") private var failClosed = true
+    @AppStorage("httpsOnly") private var httpsOnly = true
     @State private var showCredits = false
 
     var body: some View {
@@ -35,8 +35,8 @@ struct SettingsView: View {
                 // 安全
                 Section("安全") {
                     Toggle("面容 ID 锁定", isOn: $faceIDLock)
-                    Toggle("无代理时断网（安全模式）", isOn: $failClosed)
-                    Text("浏览器语言固定英文 en-US，时区按代理国家生成；界面是中文。每个空间有自己独立的数据仓库和代理，互相不串。")
+                    Toggle("强制防 HTTP 降级重定向", isOn: $httpsOnly)
+                    Text("无代理或 IP 校验不通过时默认强制断网（绝不直连）；浏览器语言固定英文 en-US，时区按代理国家生成。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
 
@@ -54,7 +54,7 @@ struct SettingsView: View {
                 // 关于
                 Section("关于") {
                     Button("致谢与参考项目") { showCredits = true }
-                    Text("Kairo v0.5.6")
+                    Text("Kairo v0.5.8")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
