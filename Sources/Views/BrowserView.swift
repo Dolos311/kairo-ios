@@ -147,8 +147,7 @@ struct BrowserView: View {
                     if canFastResume {
                         await ContentBlocker.prepare()
                         let dataStore = WKWebsiteDataStore(forIdentifier: space.dataStoreID)
-                        if dataStore.proxyConfigurations.isEmpty,
-                           let configs = try? ProxyManager.proxyConfigurations(for: space.proxy) {
+                        if let configs = try? ProxyManager.proxyConfigurations(for: space.proxy) {
                             dataStore.proxyConfigurations = configs
                         }
                         proxyReady = true
