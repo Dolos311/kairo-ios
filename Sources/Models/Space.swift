@@ -111,6 +111,7 @@ struct Space: Identifiable, Codable, Equatable {
     var setupConfirmed: Bool = true
     /// 锚定的出口 IP（用于检测机场节点后台悄悄换 IP 导致的跨区/跳变风险）。
     var pinnedExitIP: String? = nil
+    var pinnedExitCountry: String? = nil
     /// 是否启用 WebKit 锁定模式（关闭 JIT 与高危 Web 特性，极致防漏洞）。
     var lockdownMode: Bool = false
     /// 是否启用 Canvas/Audio 1-bit 微扰（默认关闭以兼容 Cloudflare Turnstile；同机多空间隔离靠独立数据仓库与独立 IP）。
