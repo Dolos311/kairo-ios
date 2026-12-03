@@ -255,6 +255,24 @@ enum ProxyManager {
 
         var isAllowed: Bool { blockedReason == nil && exitIP != nil }
 
+        /// 0–100 可解释纯净度评分（参考 ip-purity-checker 启发式模型）
+        var purityScore: Int {
+            guard isAllowed else { return 0 }
+            var score = 100
+            if riskWarnings.contains("代理/机房标记") { score -= 25 }
+            if riskWarnings.contains("机房 ASN") { score -= 20 }
+            if riskWarnings.contains("多源地区冲突") { score -= 35 }
+            if findings.count < 2 { score -= 10 }
+            return max(10, score)
+        }
+
+        var riskLevelText: String {
+            guard isAllowed else { return "高风险（已拦截）" }
+            if purityScore >= 85 { return "高纯净 · 低风险（\(purityScore)分）" }
+            if purityScore >= 60 { return "中等风险 · 可用（\(purityScore)分）" }
+            return "较高风险 · 建议换节点（\(purityScore)分）"
+        }
+
         var summaryText: String {
             let cc = countryCode ?? "??"
             let ipText = exitIP ?? "未知IP"
