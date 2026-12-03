@@ -86,5 +86,7 @@ let creditedProjects: [CreditedProject] = [
     CreditedProject(repo: "ProxyShard/ShardBrowser", author: "ProxyShard", title: "ShardBrowser", whatWeBorrowed: "移动端语音、WebGPU、字体与身份一致性检查对照表。", license: "MIT"),
     CreditedProject(repo: "Lorenzo-Coslado/fingerprinter-js", author: "Lorenzo-Coslado", title: "fingerprinter-js", whatWeBorrowed: "本地轻量指纹自检与一致性核查诊断思路。", license: "MIT"),
     CreditedProject(repo: "aloth/trackless-links", author: "aloth", title: "Trackless Links", whatWeBorrowed: "分享追踪参数（si/spm 等）清理与阻止网页外跳第三方 App 隔离保护。", license: "GPL-3.0"),
+    CreditedProject(repo: "mshibl/Exif-Stripper", author: "mshibl", title: "Exif-Stripper", whatWeBorrowed: "上传图片前本地 Canvas 重绘脱敏思路，剥离照片 EXIF 设备型号与 GPS 位置信息。", license: "MIT"),
+    CreditedProject(repo: "jcs/endless", author: "jcs", title: "Endless", whatWeBorrowed: "iOS WebKit 强制 HTTPS 与防明文 HTTP 重定向降级保护思路。", license: "BSD"),
     CreditedProject(repo: "fingerprintjs/fingerprintjs", author: "fingerprintjs", title: "FingerprintJS", whatWeBorrowed: "浏览器指纹信号全清单，逐项核对指纹注入覆盖了哪些、漏了哪些（docs/ANTIDETECT.md）。", license: "MIT"),
 ]
