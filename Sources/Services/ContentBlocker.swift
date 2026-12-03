@@ -6,7 +6,7 @@ import WebKit
 /// 且严格只匹配 load-type: third-party 的已知追踪域名，绝不误伤 AI 主站、OAuth 登录或 Cloudflare 验证。
 @MainActor
 enum ContentBlocker {
-    private static let ruleIdentifier = "com.ema.kairo.tracking-blocker.v1"
+    private static let ruleIdentifier = "com.ema.kairo.tracking-blocker.v2"
     private(set) static var cachedRuleList: WKContentRuleList?
 
     private static let rulesJSON: String = {
@@ -25,7 +25,6 @@ enum ContentBlocker {
             "*heapanalytics.com",
             "*sentry.io",
             "*bugsnag.com",
-            "*facebook.net",
             "*analytics.tiktok.com"
         ]
         let rules: [[String: Any]] = [
@@ -51,6 +50,7 @@ enum ContentBlocker {
     static func prepare() async {
         if cachedRuleList != nil { return }
         let store = WKContentRuleListStore.default()
+        try? await store?.removeContentRuleList(forIdentifier: "com.ema.kairo.tracking-blocker.v1")
         if let existing = try? await store?.contentRuleList(forIdentifier: ruleIdentifier) {
             cachedRuleList = existing
             return
