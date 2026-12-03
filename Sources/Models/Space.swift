@@ -253,19 +253,27 @@ struct FingerprintProfile: Codable, Equatable {
             let height: Int
             let cores: Int
             let memoryGB: Int
+            let colorDepth: Int
+            let iosVersion: String
+            let safariVersion: String
         }
-        // 9 个真实存在的 iPhone 机型 + 真实屏幕尺寸 + 真实内存。
-        // iOS 版本和屏幕、核心数、内存一起取自同一个原型，不混搭。
+        // 真实存在的 iPhone 机型 + 对应屏幕尺寸 + Safari 实际可读变量（iOS/Safari 版本、并发核心数、色深）。
         let archetypes = [
-            Archetype(device: "iPhone 15", width: 393, height: 852, cores: 6, memoryGB: 6),
-            Archetype(device: "iPhone 15 Pro", width: 393, height: 852, cores: 6, memoryGB: 8),
-            Archetype(device: "iPhone 15 Pro Max", width: 430, height: 932, cores: 6, memoryGB: 8),
-            Archetype(device: "iPhone 16", width: 393, height: 852, cores: 6, memoryGB: 8),
-            Archetype(device: "iPhone 16 Pro", width: 402, height: 874, cores: 6, memoryGB: 8),
-            Archetype(device: "iPhone 16 Pro Max", width: 440, height: 956, cores: 6, memoryGB: 8),
-            Archetype(device: "iPhone 16e", width: 390, height: 844, cores: 6, memoryGB: 8),
-            Archetype(device: "iPhone 17", width: 402, height: 874, cores: 6, memoryGB: 12),
-            Archetype(device: "iPhone 17 Pro Max", width: 440, height: 956, cores: 6, memoryGB: 12),
+            Archetype(device: "iPhone 15", width: 393, height: 852, cores: 6, memoryGB: 6, colorDepth: 24, iosVersion: "18_6", safariVersion: "18.6"),
+            Archetype(device: "iPhone 15 Pro", width: 393, height: 852, cores: 6, memoryGB: 8, colorDepth: 30, iosVersion: "18_7", safariVersion: "18.7"),
+            Archetype(device: "iPhone 16", width: 393, height: 852, cores: 4, memoryGB: 8, colorDepth: 24, iosVersion: "26_0", safariVersion: "26.0"),
+            Archetype(device: "iPhone 16", width: 393, height: 852, cores: 6, memoryGB: 8, colorDepth: 30, iosVersion: "26_1", safariVersion: "26.1"),
+            Archetype(device: "iPhone 15 Pro Max", width: 430, height: 932, cores: 6, memoryGB: 8, colorDepth: 24, iosVersion: "18_7", safariVersion: "18.7"),
+            Archetype(device: "iPhone 16 Plus", width: 430, height: 932, cores: 4, memoryGB: 8, colorDepth: 30, iosVersion: "26_0", safariVersion: "26.0"),
+            Archetype(device: "iPhone 16 Pro", width: 402, height: 874, cores: 6, memoryGB: 8, colorDepth: 24, iosVersion: "18_6", safariVersion: "18.6"),
+            Archetype(device: "iPhone 16 Pro", width: 402, height: 874, cores: 4, memoryGB: 8, colorDepth: 30, iosVersion: "18_7", safariVersion: "18.7"),
+            Archetype(device: "iPhone 17", width: 402, height: 874, cores: 6, memoryGB: 12, colorDepth: 24, iosVersion: "26_0", safariVersion: "26.0"),
+            Archetype(device: "iPhone 17 Pro", width: 402, height: 874, cores: 6, memoryGB: 12, colorDepth: 30, iosVersion: "26_1", safariVersion: "26.1"),
+            Archetype(device: "iPhone 16 Pro Max", width: 440, height: 956, cores: 6, memoryGB: 8, colorDepth: 24, iosVersion: "18_7", safariVersion: "18.7"),
+            Archetype(device: "iPhone 17 Pro Max", width: 440, height: 956, cores: 6, memoryGB: 12, colorDepth: 30, iosVersion: "26_0", safariVersion: "26.0"),
+            Archetype(device: "iPhone 17 Pro Max", width: 440, height: 956, cores: 4, memoryGB: 12, colorDepth: 24, iosVersion: "26_1", safariVersion: "26.1"),
+            Archetype(device: "iPhone 16e", width: 390, height: 844, cores: 4, memoryGB: 8, colorDepth: 24, iosVersion: "18_7", safariVersion: "18.7"),
+            Archetype(device: "iPhone 16e", width: 390, height: 844, cores: 6, memoryGB: 8, colorDepth: 24, iosVersion: "26_0", safariVersion: "26.0"),
         ]
         let pool: [Archetype]
         if let screenSize {
@@ -275,13 +283,11 @@ struct FingerprintProfile: Codable, Equatable {
             pool = archetypes
         }
         let arch = pool.randomElement()!
-        let iosVersion = ["26_0", "26_1"].randomElement()!
-        let safariVersion = iosVersion == "26_1" ? "26.1" : "26.0"
         return FingerprintProfile(
             locale: "en-US",
             language: "en-US",
             timeZoneID: region.timeZoneID,
-            userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS \(iosVersion) like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/\(safariVersion) Mobile/15E148 Safari/604.1",
+            userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS \(arch.iosVersion) like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/\(arch.safariVersion) Mobile/15E148 Safari/604.1",
             platform: "iPhone",
             screenWidth: arch.width,
             screenHeight: arch.height,
@@ -290,7 +296,9 @@ struct FingerprintProfile: Codable, Equatable {
             webGLRenderer: "Apple GPU",
             hardwareConcurrency: arch.cores,
             deviceMemoryGB: arch.memoryGB,
-            webRTCBlocked: true
+            webRTCBlocked: true,
+            maxTouchPoints: 5,
+            colorDepth: arch.colorDepth
         )
     }
 
