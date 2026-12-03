@@ -124,6 +124,7 @@ enum SingBoxConfig {
                     // 新格式（1.12+）：必须带 type。老格式 address 在 1.14 已删，
                     // 写错了整个配置起不来——2026-12-03 的测速全部超时就是它。
                     ["tag": "proxy-dns", "type": "tcp", "server": "1.1.1.1", "detour": "proxy"],
+                    ["tag": "proxy-dns-bak", "type": "tcp", "server": "1.0.0.1", "detour": "proxy"],
                     // type: local = 手机自己的系统解析器（sing-box 内置，
                     // Darwin 上走系统 DNS 配置）。千万别写
                     // "detour": "direct"——direct 出站是空的
