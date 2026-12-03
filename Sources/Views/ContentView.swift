@@ -21,8 +21,12 @@ struct ContentView: View {
     @State private var menuOpen = false
     @State private var showSettings = false
     @State private var showCreateSpace = false
+    @State private var showSecurityCheck = false
     /// 正在编辑的空间（菜单 → 当前空间 → 编辑）：sheet(item:) 弹出编辑页。
     @State private var editingSpace: Space?
+    @AppStorage("kairo.orbX") private var orbOffsetX: Double = 0
+    @AppStorage("kairo.orbY") private var orbOffsetY: Double = 56
+    @GestureState private var dragTranslation: CGSize = .zero
     @Namespace private var glassNamespace
 
     var body: some View {
@@ -61,41 +65,65 @@ struct ContentView: View {
                     .onTapGesture { menuOpen = false }
             }
 
-            // 右上角唯一常驻的液态玻璃头像控件，与空间菜单共享 GlassEffectContainer 实现原生形变。
+            // 可拖动换位的原生 iOS 26 Liquid Glass 头像按钮（点按或长按展开菜单，拖动避让任意 AI 网站按钮）。
             if let space = store.activeSpace {
-                VStack(alignment: .trailing, spacing: 10) {
-                    LiquidGlassGroup(spacing: 12) {
-                        VStack(alignment: .trailing, spacing: 10) {
-                            if !menuOpen {
-                                Button {
-                                    menuOpen = true
-                                } label: {
-                                    SpaceAvatarView(space: space, size: 32)
-                                        .frame(width: 40, height: 40)
-                                        .contentShape(Circle())
+                GeometryReader { geo in
+                    let maxLeft = max(0, geo.size.width - 68)
+                    let maxBottom = max(56, geo.size.height - 64)
+                    let clampedX = min(max(CGFloat(orbOffsetX) + dragTranslation.width, -maxLeft), 0)
+                    let clampedY = min(max(CGFloat(orbOffsetY) + dragTranslation.height, 8), maxBottom)
+
+                    VStack(alignment: .trailing, spacing: 10) {
+                        LiquidGlassGroup(spacing: 12) {
+                            VStack(alignment: .trailing, spacing: 10) {
+                                if !menuOpen {
+                                    Button {
+                                        menuOpen = true
+                                    } label: {
+                                        SpaceAvatarView(space: space, size: 30)
+                                            .frame(width: 44, height: 44)
+                                            .contentShape(Circle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .liquidGlassCircle()
+                                    .glassEffectID("spaceHub-\(space.id.uuidString)", in: glassNamespace)
+                                    .onLongPressGesture(minimumDuration: 0.35) {
+                                        menuOpen = true
+                                    }
+                                    .simultaneousGesture(
+                                        DragGesture(minimumDistance: 10)
+                                            .updating($dragTranslation) { value, state, _ in
+                                                state = value.translation
+                                            }
+                                            .onEnded { value in
+                                                orbOffsetX = Double(min(max(CGFloat(orbOffsetX) + value.translation.width, -maxLeft), 0))
+                                                orbOffsetY = Double(min(max(CGFloat(orbOffsetY) + value.translation.height, 8), maxBottom))
+                                            }
+                                    )
+                                    .offset(x: clampedX, y: clampedY)
+                                    .accessibilityLabel("当前空间：\(space.name)，点按或长按打开菜单，拖动换位置")
+                                } else {
+                                    SpaceMenuView(
+                                        onClose: { menuOpen = false },
+                                        onOpenSettings: { menuOpen = false; showSettings = true },
+                                        onCreateSpace: { menuOpen = false; showCreateSpace = true },
+                                        onEditSpace: { menuOpen = false; editingSpace = store.activeSpace },
+                                        onSecurityCheck: { menuOpen = false; showSecurityCheck = true }
+                                    )
+                                    .glassEffectID("spaceHub-\(space.id.uuidString)", in: glassNamespace)
+                                    .padding(.top, 56)
                                 }
-                                .buttonStyle(.plain)
-                                .contentShape(Circle())
-                                .liquidGlassCircle()
-                                .glassEffectID("spaceHub-\(space.id.uuidString)", in: glassNamespace)
-                                .accessibilityLabel("当前空间：\(space.name)，打开空间菜单")
-                            } else {
-                                SpaceMenuView(
-                                    onClose: { menuOpen = false },
-                                    onOpenSettings: { menuOpen = false; showSettings = true },
-                                    onCreateSpace: { menuOpen = false; showCreateSpace = true },
-                                    onEditSpace: { menuOpen = false; editingSpace = store.activeSpace }
-                                )
-                                .glassEffectID("spaceHub-\(space.id.uuidString)", in: glassNamespace)
                             }
                         }
+                        Spacer()
                     }
-                    Spacer()
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.trailing, 12)
                 }
-                .frame(maxWidth: .infinity, alignment: .trailing)
-                .padding(.trailing, 12)
-                .padding(.top, 6)
                 .ignoresSafeArea(.keyboard)
+                .onChange(of: store.activeSpaceID) { _, _ in
+                    menuOpen = false
+                }
             }
         }
         // 菜单和设置都要用 browserState（切换代理后刷新网页），
@@ -117,6 +145,11 @@ struct ContentView: View {
             CreateSpaceView(existing: space)
                 .environmentObject(store)
                 .environmentObject(subscriptionStore)
+        }
+        .sheet(isPresented: $showSecurityCheck) {
+            if let space = store.activeSpace {
+                SecurityCheckView(space: space)
+            }
         }
     }
 }
