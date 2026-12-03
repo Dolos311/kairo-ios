@@ -78,8 +78,10 @@ struct SecurityCheckView: View {
                         .padding(.vertical, 2)
                         .background(Color.accentColor.opacity(0.14), in: Capsule())
                         .foregroundStyle(Color.accentColor)
-                    if currentSpace.proxyEnabled, let label = currentSpace.proxy.nodeLabel {
-                        Text("\(flagEmoji(for: currentSpace.proxy.country)) \(label)")
+                    if currentSpace.proxyEnabled {
+                        let realCC = currentSpace.pinnedExitCountry ?? currentSpace.proxy.country
+                        let realName = realCC.flatMap { Locale(identifier: "zh_CN").localizedString(forRegionCode: $0) } ?? (currentSpace.proxy.nodeLabel ?? "已连接")
+                        Text("\(flagEmoji(for: realCC)) \(realName)")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -446,7 +448,11 @@ struct SecurityCheckView: View {
         }
         loading = true
         await ContentBlocker.prepare()
-        report = await ProxyManager.checkIPPurity(proxy: currentSpace.proxy)
+        let checked = await ProxyManager.checkIPPurity(proxy: currentSpace.proxy)
+        report = checked
+        if let ip = checked.exitIP {
+            store.updatePinnedExitIP(ip, countryCode: checked.countryCode, for: currentSpace.id)
+        }
         loading = false
     }
 
