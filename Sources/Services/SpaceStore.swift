@@ -52,13 +52,14 @@ final class SpaceStore: ObservableObject {
                      setupConfirmed: Bool = true,
                      lockdownMode: Bool = false,
                      canvasFarbling: Bool = false) {
-        let space = Space(name: name, colorHex: colorHex, emoji: emoji,
+        var space = Space(name: name, colorHex: colorHex, emoji: emoji,
                           fingerprint: fingerprint, proxy: proxy,
                           avatarImageData: avatarImageData,
                           ai: ai, homepageURL: homepageURL,
                           setupConfirmed: setupConfirmed,
                           lockdownMode: lockdownMode,
                           canvasFarbling: canvasFarbling)
+        space.lastUsedAt = Date()
         let backupSpaces = spaces
         let backupActive = activeSpaceID
         spaces.append(space)
@@ -282,7 +283,7 @@ final class SpaceStore: ObservableObject {
         let backupSpaces = spaces
         let backupActive = activeSpaceID
         spaces.removeAll { $0.id == space.id }
-        if activeSpaceID == space.id { activeSpaceID = spaces.first?.id }
+        if activeSpaceID == space.id { activeSpaceID = spaces.max(by: { ($0.lastUsedAt ?? $0.createdAt) < ($1.lastUsedAt ?? $1.createdAt) })?.id ?? spaces.first?.id }
         do {
             try saveOrThrow()
         } catch {
@@ -379,7 +380,7 @@ final class SpaceStore: ObservableObject {
                 }
                 return normalized
             }
-            activeSpaceID = spaces.first?.id
+            activeSpaceID = spaces.max(by: { ($0.lastUsedAt ?? $0.createdAt) < ($1.lastUsedAt ?? $1.createdAt) })?.id ?? spaces.first?.id
             if !SecureFileStore.isEncrypted(fileURL) || decoded.contains(where: { !$0.setupConfirmed }) || needsPortMigration {
                 save()
             }
