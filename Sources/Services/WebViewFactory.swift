@@ -76,13 +76,31 @@ enum WebViewFactory {
         controller.addUserScript(WKUserScript(
             source: """
                 (function(){
-                  function strip(){try{document.querySelectorAll('link[rel="dns-prefetch"]').forEach(function(e){e.remove();});}catch(_){}}
+                  function strip(){
+                    try{
+                      document.querySelectorAll('link[rel="dns-prefetch"]').forEach(function(e){e.remove();});
+                      document.querySelectorAll('a[ping]').forEach(function(e){e.removeAttribute('ping');});
+                    }catch(_){}
+                  }
                   function watch(){var r=document.documentElement;if(!r){return;}new MutationObserver(function(){strip();}).observe(r,{childList:true,subtree:true});}
                   strip();
                   if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',function(){strip();watch();});}else{watch();}
                 })();
                 """,
-            injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        controller.addUserScript(WKUserScript(
+            source: """
+                (function(){
+                  try {
+                    var r = document.createElement('meta');
+                    r.setAttribute('name', 'referrer');
+                    r.setAttribute('content', 'strict-origin-when-cross-origin');
+                    var h = document.head || document.documentElement;
+                    if (h) { h.insertBefore(r, h.firstChild); }
+                  } catch (_) {}
+                })();
+                """,
+            injectionTime: .atDocumentStart, forMainFrameOnly: false))
         // 再加一道：<meta http-equiv="x-dns-prefetch-control" content="off">
         // 告诉浏览器根本不要预取 DNS（Chrome / Firefox 的标准开关，
         // WebKit 也认）。只删 link 标签不够——WebKit 在解析 <head>
