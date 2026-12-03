@@ -287,7 +287,7 @@ enum SingBoxConfig {
                 "server_name": node.sni ?? node.host,
             ]
             if let alpn = node.alpn, !alpn.isEmpty { tls["alpn"] = alpn }
-            if node.skipCertVerify { tls["insecure"] = true }
+            if node.skipCertVerify && node.allowInsecureConfirmed { tls["insecure"] = true }
             o["tls"] = tls
             if let t = try transportObject(for: node) { o["transport"] = t }
             return o
@@ -304,7 +304,7 @@ enum SingBoxConfig {
                 "server_name": node.sni ?? node.host,
             ]
             if let alpn = node.alpn, !alpn.isEmpty { tls["alpn"] = alpn }
-            if node.skipCertVerify { tls["insecure"] = true }
+            if node.skipCertVerify && node.allowInsecureConfirmed { tls["insecure"] = true }
             return [
                 "type": "anytls", "tag": "proxy",
                 "server": node.host, "server_port": node.port,
@@ -362,7 +362,7 @@ enum SingBoxConfig {
             "server_name": node.sni ?? node.host,
         ]
         if let alpn = node.alpn, !alpn.isEmpty { tls["alpn"] = alpn }
-        if node.skipCertVerify { tls["insecure"] = true }
+        if node.skipCertVerify && node.allowInsecureConfirmed { tls["insecure"] = true }
         if node.isReality, let publicKey = node.realityPublicKey {
             tls["utls"] = [
                 "enabled": true,
