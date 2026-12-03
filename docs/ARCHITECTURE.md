@@ -629,3 +629,12 @@ anytls/anytls-go。
 本地模型（Ollama、MLC LLM）和多模型工作台（Cherry Studio、Open WebUI）
 在 2026-12-03 拿掉了：Ling 说没必要，以后就是浏览器，换网址就行。
 调研资料：Psylo / Mysk（WebKit 代理绕过漏洞）。
+
+## v0.7.0 统一端口与事务化生命周期
+- 运行时仅存在单个 `libbox` 空间隧道（`127.0.0.1:18001`）与测速隧道（`127.0.0.1:18100`）；所有 `.local` 空间统一绑定 `18001`。
+- `SpaceStore.applyProxy` 先验证内核与健康检查，成功后再提交 `spaces.json`，失败自动回滚。
+- `SwitchDiagnostics` 在不记录 Cookie/Token/聊天内容的前提下追踪切换耗时与长连接元数据。
+
+## v0.7.1 事务回滚与五阶段就绪状态
+- `SpaceStore.applyProxy` 支持旧内核与旧节点重校验回滚，恢复失败强制离线。
+- `BrowserState.readyStages` 严格区分 `coreReady`、`localProxyReady`、`exitVerified`、`pageReady`、`chatTransportReady`。
