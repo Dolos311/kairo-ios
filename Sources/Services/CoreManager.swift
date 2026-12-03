@@ -85,6 +85,10 @@ final class CoreManager: ObservableObject {
     private var spaceServer: ServerBox?
     /// 正在用 spaceServer 的空间 id。
     private var spaceServerOwner: UUID?
+    /// 正在运行的空间配置（供保活探测与后台恢复自动重载使用）。
+    private var activeSpaceParams: (id: UUID, localPort: Int, node: ProxyNode)?
+    /// 周期性轻保活任务：每 25 秒通过本地代理发一次轻量探测，防止长对话间隔被 NAT 掐断。
+    private var keepAliveTask: Task<Void, Never>?
     /// 测速专用服务：所有协议节点共用，固定 18100 端口，
     /// 测哪个节点就重载哪个节点的配置。测速一个一个来，不并行。
     private var testServer: ServerBox?
@@ -269,6 +273,7 @@ final class CoreManager: ObservableObject {
             throw CoreError.reloadFailed(error.localizedDescription)
         }
         spaceServerOwner = id
+        activeSpaceParams = (id: id, localPort: localPort, node: node)
         // 等待本地 mixed 入站端口真正开始监听（最多 1.5 秒），避免紧接着的 healthCheck 抢跑报 -1004。
         for _ in 0..<15 {
             if await SpeedTester.tcpLatency(host: "127.0.0.1", port: localPort, timeout: 0.2) != nil {
@@ -276,6 +281,50 @@ final class CoreManager: ObservableObject {
             }
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
+        startKeepAliveLoop(spaceID: id, localPort: localPort)
+    }
+
+    /// 前台恢复或长时静默后检查当前空间代理监听是否仍存活，如已被系统/NAT断开则自动重载。
+    func ensureSpaceCoreAlive(for space: Space, node: ProxyNode) async {
+        let localPort = space.proxy.localPort ?? 18001
+        if spaceServer != nil, spaceServerOwner == space.id,
+           await SpeedTester.tcpLatency(host: "127.0.0.1", port: localPort, timeout: 0.4) != nil {
+            await pingProxyKeepAlive(localPort: localPort)
+            return
+        }
+        try? await startCore(id: space.id, localPort: localPort, node: node)
+    }
+
+    private func startKeepAliveLoop(spaceID: UUID, localPort: Int) {
+        keepAliveTask?.cancel()
+        keepAliveTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 25_000_000_000)
+                guard !Task.isCancelled, let self else { break }
+                guard self.spaceServer != nil, self.spaceServerOwner == spaceID else { break }
+                let portAlive = await SpeedTester.tcpLatency(host: "127.0.0.1", port: localPort, timeout: 0.5) != nil
+                if !portAlive, let params = self.activeSpaceParams, params.id == spaceID {
+                    try? await self.startCore(id: params.id, localPort: params.localPort, node: params.node)
+                    continue
+                }
+                await self.pingProxyKeepAlive(localPort: localPort)
+            }
+        }
+    }
+
+    private func pingProxyKeepAlive(localPort: Int) async {
+        guard let nwPort = NWEndpoint.Port(rawValue: UInt16(localPort)),
+              let url = URL(string: "https://detectportal.firefox.com/success.txt") else { return }
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.proxyConfigurations = [
+            ProxyConfiguration(httpCONNECTProxy: .hostPort(host: "127.0.0.1", port: nwPort), tlsOptions: nil)
+        ]
+        cfg.timeoutIntervalForRequest = 6
+        let session = URLSession(configuration: cfg)
+        defer { session.invalidateAndCancel() }
+        var req = URLRequest(url: url)
+        req.httpMethod = "HEAD"
+        _ = try? await session.data(for: req)
     }
 
     /// 测速：给一个节点测延迟。做法是抄 Clash / SFI / v2rayNG 那一套
@@ -503,6 +552,9 @@ final class CoreManager: ObservableObject {
     /// 不和正在进行的启动抢同一个服务。
     func stopCore(for space: Space) {
         guard spaceServerOwner == space.id, let box = spaceServer else { return }
+        keepAliveTask?.cancel()
+        keepAliveTask = nil
+        activeSpaceParams = nil
         spaceServer = nil
         spaceServerOwner = nil
         closeService(box)
@@ -510,6 +562,9 @@ final class CoreManager: ObservableObject {
 
     /// 切空间时旧空间的内核不用留着：下一个空间会重载配置。
     func stopSpaceCore() {
+        keepAliveTask?.cancel()
+        keepAliveTask = nil
+        activeSpaceParams = nil
         guard let box = spaceServer else { return }
         spaceServer = nil
         spaceServerOwner = nil
