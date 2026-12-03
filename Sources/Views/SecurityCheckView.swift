@@ -361,9 +361,26 @@ struct SecurityCheckView: View {
                     }
                     if let last = SwitchDiagnostics.shared.switches.last(where: { $0.toSpaceID == currentSpace.id }) {
                         metricRow(title: "最近切换内核", value: last.coreReused ? "热复用（:\(last.coreListeningPort ?? CoreManager.spacePort)）" : "新启/重载（:\(last.coreListeningPort ?? CoreManager.spacePort)）")
-                        if let hdrMs = last.firstChatHeadersDurationMs {
-                            let sseStr = last.firstSSETotalDurationMs.map { " / 流完成 \($0) ms" } ?? ""
-                            metricRow(title: "首次聊天传输", value: "\(last.firstChatTransport ?? "fetch") 响应头 \(hdrMs) ms\(sseStr)")
+                        if let fetch = last.fetchMetrics {
+                            let hdr = fetch.headersDurationMs.map { "响应头 \($0) ms" } ?? "等待响应"
+                            let total = fetch.totalDurationMs.map { " · 完成 \($0) ms" } ?? ""
+                            metricRow(title: "Fetch 通道", value: "\(hdr)\(total)")
+                        }
+                        if let sse = last.sseMetrics {
+                            let hdr = sse.headersDurationMs.map { "响应头 \($0) ms" } ?? "等待响应"
+                            let first = sse.firstChunkMs.map { " · 首块 \($0) ms" } ?? ""
+                            let total = sse.totalDurationMs.map { " · 完成 \($0) ms" } ?? ""
+                            metricRow(title: "SSE 通道", value: "\(hdr)\(first)\(total)")
+                        }
+                        if let xhr = last.xhrMetrics {
+                            let hdr = xhr.headersDurationMs.map { "响应头 \($0) ms" } ?? "等待响应"
+                            let total = xhr.totalDurationMs.map { " · 完成 \($0) ms" } ?? ""
+                            metricRow(title: "XHR 通道", value: "\(hdr)\(total)")
+                        }
+                        if let ws = last.webSocketMetrics {
+                            let conn = ws.connectDurationMs.map { "握手 \($0) ms" } ?? "未握手"
+                            let dur = ws.connectionDurationMs.map { " · 持续 \($0) ms" } ?? ""
+                            metricRow(title: "WebSocket 通道", value: "\(conn)\(dur)")
                         }
                     }
 
