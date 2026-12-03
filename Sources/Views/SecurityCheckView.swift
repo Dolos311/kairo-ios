@@ -96,7 +96,10 @@ struct SecurityCheckView: View {
             if let onEditSpace {
                 Button {
                     dismiss()
-                    onEditSpace()
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 250_000_000)
+                        onEditSpace()
+                    }
                 } label: {
                     Label("编辑", systemImage: "pencil")
                         .font(.subheadline.weight(.semibold))
@@ -302,7 +305,7 @@ struct SecurityCheckView: View {
                     metricRow(title: "数据仓库", value: "独立 UUID (\(currentSpace.dataStoreID.uuidString.prefix(8))…)")
                     metricRow(title: "指纹模式", value: currentSpace.canvasFarbling ? "1-bit 微扰模式" : "零噪点原生模式")
                     metricRow(title: "时区 / 语言", value: "\(currentSpace.fingerprint.timeZoneID) · \(currentSpace.fingerprint.language)")
-                    metricRow(title: "泄漏防护", value: "WebRTC / WebAuthn / 外跳 / Worker / 语音过滤")
+                    metricRow(title: "泄漏防护", value: "WebRTC / WebAuthn / GPS / EXIF 脱敏 / Worker")
                     metricRow(title: "底层拦截", value: ContentBlocker.cachedRuleList != nil ? "WKContentRuleList 已启用" : "未就绪")
 
                     if let runtimeSelfCheck {
@@ -482,7 +485,9 @@ struct SecurityCheckView: View {
             voices: (window.speechSynthesis ? speechSynthesis.getVoices().length : 0),
             webrtc: typeof window.RTCPeerConnection,
             webtransport: typeof window.WebTransport,
-            webauthn: typeof window.PublicKeyCredential
+            webauthn: typeof window.PublicKeyCredential,
+            battery: typeof navigator.getBattery,
+            exifStripper: Boolean(window.__kairoExifStripper)
           });
         })();
         """
