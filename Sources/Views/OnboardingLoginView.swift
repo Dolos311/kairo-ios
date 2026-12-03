@@ -280,6 +280,7 @@ struct OnboardingLoginView: View {
                 stage = .failed("实际出口地区为 \(cc)，与空间指纹时区 \(draftSpace.fingerprint.timeZoneID) 不一致，已断开不直连。")
                 return
             }
+            await ContentBlocker.prepare()
             let dataStore = WKWebsiteDataStore(forIdentifier: draftSpace.dataStoreID)
             try await ProxyManager.apply(space: draftSpace, to: dataStore)
             stage = .reportReady
