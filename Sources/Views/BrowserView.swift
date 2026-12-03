@@ -207,8 +207,11 @@ struct BrowserView: View {
             } catch {
                 // 失败要写原因：内核哪一步失败、节点为什么不通，
                 // 都在 error 里，别只写一句“代理没准备好”。
+                let vpnHint = ProxyManager.activeSystemVPNInterfaces().isEmpty
+                    ? ""
+                    : "\n\n提示：检测到手机正在运行系统 VPN，iOS 会强制把 Kairo 的节点流量再转发给系统 VPN，容易导致连不上或卡顿，建议先关闭系统 VPN。"
                 loadError = space.proxyEnabled
-                    ? error.localizedDescription + "这个空间保持离线，不会直连。"
+                    ? error.localizedDescription + "这个空间保持离线，不会直连。" + vpnHint
                     : "代理是关闭的，打开代理后才能联网。"
             }
         }
@@ -501,7 +504,7 @@ struct MuseWebView: UIViewRepresentable {
         func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String) async -> URL? {
             let safeName = (suggestedFilename.isEmpty ? "download" : suggestedFilename)
                 .replacingOccurrences(of: "/", with: "_")
-            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("KairoDownloads", isDirectory: true)
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("KairoDownloads", isDirectory: true).appendingPathComponent(String(space.id.uuidString.prefix(8)), isDirectory: true)
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let dest = dir.appendingPathComponent("\(UUID().uuidString.prefix(6))-\(safeName)")
             activeDownloads[ObjectIdentifier(download)] = dest
