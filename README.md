@@ -40,7 +40,7 @@
 
 ## 框架状态
 
-### v0.3.17（极简界面与本地配置加密）
+### 历史归档：v0.3.17（极简界面与本地配置加密）
 - 主页面移除常驻地址栏和浏览器操作栏，只保留右上角当前空间头像；AI 网页是唯一主体。
 - 头像菜单缩减为当前空间、空间切换、新建空间和设置；代理节点、订阅和诊断不再挤进聊天页面。
 - 项目最低版本调整为 iOS 26，玻璃控件只使用系统原生 Liquid Glass API，不再提供仿玻璃降级。
@@ -50,7 +50,7 @@
 - 注意：这一轮尚未完成真机网络泄漏验证、指纹注入审计和 Xcode 26 真机编译；不能把静态修改视为安全验收。
 
 
-当前版本 v0.3.17。里面是真正的 WKWebView：第一次打开自动建一个默认空间，
+当前版本 **v0.7.1**（以下 v0.3.x 段落为历史演进归档，当前架构请以 v0.7.0 / v0.7.1 章节与 `CHANGELOG.md` 为准）。里面是真正的 WKWebView：第一次打开自动建一个默认空间，
 直接进 muse.ai 的完整网页，登录、对话都在网页里。
 v0.3.8 修了两件事（Ling 2026-12-03 让多参考开源项目修的）：
 **测速**——VLESS Reality 终于支持了（以前所有 VLESS 全超时，
@@ -194,3 +194,16 @@ ARM 机器排队太久）、Xcode 26、iOS 26 SDK，产出
 蜂窝头像点开能放大。只看过、只对比过的项目不进蜂窝，
 在 `docs/PROXY.md` 里以调研资料记录。不复制代码而不署名，
 每个项目的许可证都保留。
+
+## v0.7.0 架构审计与稳定性更新
+- 统一本地内核端口架构（`CoreManager.spacePort = 18001`），消除名义多端口与实际单端口混用。
+- `CoreManager` 新增显式状态机（`stopped/preparing/starting/running/reloading/stopping/failed`）与按 `ProxyNode.endpointSignature` 的热复用识别，修复订阅刷新后跨空间切换重复冷启与保活协程重入。
+- `SpaceStore.applyProxy` 升级为事务化提交与失败自动回滚。
+- `BrowserView` 增加切换代数令牌防异步竞态、`kairoDiag` 消息桥清理与 `SwitchDiagnostics` 脱敏生命周期诊断。
+- 新增 `FingerprintAudit` 能力边界矩阵、`ContentBlocker` 可选/白名单拦截器、`SpaceBackupService` 配置备份及 `Tests/KairoTests.swift`。
+
+## v0.7.1 稳定性与集成测试更新
+- **完整代理事务回滚**：`SpaceStore.applyProxy` 失败时自动恢复并重校验旧节点与旧内核；恢复失败时保持空间离线（绝不直连）。
+- **五阶段就绪状态机与验证缓存**：`BrowserView` 使用 `coreReady` / `localProxyReady` / `exitVerified` / `pageReady` / `chatTransportReady`，配合 `CoreManager` 5 分钟验证缓存 TTL 与 `NWPathMonitor` 网络变化失效机制。
+- **完整聊天传输阶段诊断**：`SwitchDiagnostics` 分别记录请求开始、响应头、`SSE` 首块/流结束/异常、`WebSocket` 建立/关闭/异常与 `XHR` 阶段耗时（绝不读取正文与凭证）。
+- **真实集成测试**：`Tests/KairoTests.swift` 覆盖真实 `SpaceStore.switchTo`、`WKWebsiteDataStore` Cookie 隔离、WebView 重建保留、`switchGeneration` 竞态防护与事务回滚。
