@@ -294,6 +294,7 @@ struct OnboardingLoginView: View {
         var finalized = draftSpace
         finalized.setupConfirmed = true
         finalized.pinnedExitIP = purityReport?.exitIP
+        finalized.pinnedExitCountry = purityReport?.countryCode?.uppercased()
         let currentURL = browserState.urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         if !currentURL.isEmpty {
             finalized.lastURL = currentURL
