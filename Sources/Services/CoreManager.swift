@@ -81,6 +81,31 @@ final class CoreManager: ObservableObject {
         }
     }
 
+    enum CoreState: Equatable {
+        case stopped
+        case preparing
+        case starting
+        case running
+        case reloading
+        case stopping
+        case failed(String)
+
+        var label: String {
+            switch self {
+            case .stopped: return "stopped"
+            case .preparing: return "preparing"
+            case .starting: return "starting"
+            case .running: return "running"
+            case .reloading: return "reloading"
+            case .stopping: return "stopping"
+            case .failed(let msg): return "failed(\(msg.prefix(32)))"
+            }
+        }
+    }
+
+    @Published private(set) var state: CoreState = .stopped
+    @Published private(set) var lastError: String?
+
     /// 当前空间的服务（同一时间只有一个空间在线）。
     private var spaceServer: ServerBox?
     /// 正在用 spaceServer 的空间 id。
@@ -89,6 +114,7 @@ final class CoreManager: ObservableObject {
     private var activeSpaceParams: (id: UUID, localPort: Int, node: ProxyNode)?
     /// 周期性轻保活任务：每 25 秒通过本地代理发一次轻量探测，防止长对话间隔被 NAT 掐断。
     private var keepAliveTask: Task<Void, Never>?
+    private var keepAliveGeneration: UInt64 = 0
     /// 测速专用服务：所有协议节点共用，固定 18100 端口，
     /// 测哪个节点就重载哪个节点的配置。测速一个一个来，不并行。
     private var testServer: ServerBox?
@@ -257,17 +283,35 @@ final class CoreManager: ObservableObject {
     private func startCore(id: UUID, localPort: Int, node: ProxyNode) async throws {
         await acquireStartCore()
         defer { releaseStartCore() }
-        try await ensureSetup()
-        // 如果当前空间内核已经在跑同一个节点且本地端口存活，直接复用热隧道与 DNS 缓存，零延迟切空间。
+        if !setupDone {
+            state = .preparing
+        }
+        do {
+            try await ensureSetup()
+        } catch {
+            state = .failed(error.localizedDescription)
+            lastError = error.localizedDescription
+            SwitchDiagnostics.shared.recordError(spaceID: id, category: "core_setup", summary: error.localizedDescription)
+            throw error
+        }
+        // 如果当前空间内核已经在跑等价节点（忽略订阅刷新产生的随机 UUID）且本地端口存活，直接复用热隧道，零延迟切空间。
         if spaceServer != nil,
-           activeSpaceParams?.node == node,
+           activeSpaceParams?.node.endpointSignature == node.endpointSignature,
            activeSpaceParams?.localPort == localPort,
            await SpeedTester.tcpLatency(host: "127.0.0.1", port: localPort, timeout: 0.3) != nil {
             spaceServerOwner = id
             activeSpaceParams = (id: id, localPort: localPort, node: node)
+            state = .running
+            lastError = nil
+            SwitchDiagnostics.shared.markCoreTransition(
+                spaceID: id, reused: true, state: state.label,
+                port: localPort, ownerID: id, portReachable: true
+            )
             startKeepAliveLoop(spaceID: id, localPort: localPort)
             return
         }
+        let endpointChanged = activeSpaceParams?.node.endpointSignature != node.endpointSignature
+        state = spaceServer == nil ? .starting : .reloading
         if let testBox = testServer {
             testServer = nil
             closeService(testBox)
@@ -277,6 +321,9 @@ final class CoreManager: ObservableObject {
         do {
             config = try SingBoxConfig.build(node: node, localPort: localPort)
         } catch {
+            state = .failed(error.localizedDescription)
+            lastError = error.localizedDescription
+            SwitchDiagnostics.shared.recordError(spaceID: id, category: "core_config", summary: error.localizedDescription)
             throw CoreError.reloadFailed(error.localizedDescription)
         }
         if spaceServer == nil {
@@ -295,42 +342,117 @@ final class CoreManager: ObservableObject {
                     return .success(ServerBox(server, platform: platform))
                 }
             }.value
-            spaceServer = try created.get()
+            do {
+                spaceServer = try created.get()
+            } catch {
+                state = .failed(error.localizedDescription)
+                lastError = error.localizedDescription
+                SwitchDiagnostics.shared.recordError(spaceID: id, category: "core_create", summary: error.localizedDescription)
+                throw error
+            }
+        } else if endpointChanged, let working = workingPath {
+            // 切换到不同节点时清理旧 DNS 缓存库，防止旧节点缓存污染新节点。
+            try? FileManager.default.removeItem(at: working.appendingPathComponent("cache-space.db"))
         }
         do {
             try await reloadService(spaceServer!, config: config, cacheFile: "cache-space.db")
         } catch {
+            spaceServerOwner = nil
+            activeSpaceParams = nil
+            invalidateAllNodeVerifications()
+            state = .failed(error.localizedDescription)
+            lastError = error.localizedDescription
+            SwitchDiagnostics.shared.recordError(spaceID: id, category: "core_reload", summary: error.localizedDescription)
             throw CoreError.reloadFailed(error.localizedDescription)
         }
         spaceServerOwner = id
         activeSpaceParams = (id: id, localPort: localPort, node: node)
         // 等待本地 mixed 入站端口真正开始监听（最多 1.5 秒），避免紧接着的 healthCheck 抢跑报 -1004。
+        var portReachable = false
         for _ in 0..<15 {
             if await SpeedTester.tcpLatency(host: "127.0.0.1", port: localPort, timeout: 0.2) != nil {
+                portReachable = true
                 break
             }
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
+        state = .running
+        lastError = nil
+        SwitchDiagnostics.shared.markCoreTransition(
+            spaceID: id, reused: false, state: state.label,
+            port: localPort, ownerID: id, portReachable: portReachable
+        )
         startKeepAliveLoop(spaceID: id, localPort: localPort)
     }
 
-    /// 判断指定空间与节点内核是否已处于在线状态，避免面板切换后重复冷启。
-    private var verifiedNodeKeys: Set<String> = []
-
-    private func nodeKey(_ node: ProxyNode) -> String {
-        "\(node.proto)|\(node.host)|\(node.port)|\(node.label)"
+    /// 节点会话级验证缓存（带 5 分钟有效期、出口 IP 匹配、网络变化与内核重启失效）。
+    struct VerifiedNodeEntry {
+        let endpointSignature: String
+        let exitIP: String?
+        let countryCode: String?
+        let verifiedAt: Date
     }
 
-    func markNodeVerified(_ node: ProxyNode) {
-        verifiedNodeKeys.insert(nodeKey(node))
+    private var verifiedNodes: [String: VerifiedNodeEntry] = [:]
+    static let verificationTTL: TimeInterval = 300
+    private var pathMonitor: NWPathMonitor?
+    private var lastNetworkSignature: String?
+
+    func startNetworkChangeObserverIfNeeded() {
+        guard pathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            let ifaces = path.availableInterfaces.map { "\($0.type):\($0.name)" }.sorted().joined(separator: ",")
+            let sig = "\(path.status)|\(ifaces)"
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let prev = self.lastNetworkSignature, prev != sig {
+                    self.invalidateAllNodeVerifications()
+                    SwitchDiagnostics.shared.logEvent(spaceID: self.spaceServerOwner, stage: "network_changed", detail: "invalidated verification cache")
+                }
+                self.lastNetworkSignature = sig
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "com.ema.kairo.netmon"))
+        pathMonitor = monitor
     }
 
-    func isNodeVerifiedInSession(_ node: ProxyNode) -> Bool {
-        verifiedNodeKeys.contains(nodeKey(node))
+    func markNodeVerified(_ node: ProxyNode, exitIP: String? = nil, countryCode: String? = nil) {
+        startNetworkChangeObserverIfNeeded()
+        verifiedNodes[node.endpointSignature] = VerifiedNodeEntry(
+            endpointSignature: node.endpointSignature,
+            exitIP: exitIP,
+            countryCode: countryCode,
+            verifiedAt: Date()
+        )
+    }
+
+    func invalidateNodeVerification(for node: ProxyNode) {
+        verifiedNodes.removeValue(forKey: node.endpointSignature)
+    }
+
+    func invalidateAllNodeVerifications() {
+        verifiedNodes.removeAll()
+    }
+
+    func isNodeVerifiedInSession(_ node: ProxyNode, expectedExitIP: String? = nil) -> Bool {
+        guard let entry = verifiedNodes[node.endpointSignature] else { return false }
+        guard Date().timeIntervalSince(entry.verifiedAt) < Self.verificationTTL else {
+            verifiedNodes.removeValue(forKey: node.endpointSignature)
+            return false
+        }
+        if let expectedExitIP, !expectedExitIP.isEmpty, let cachedIP = entry.exitIP, cachedIP != expectedExitIP {
+            return false
+        }
+        return true
     }
 
     func isCoreActive(spaceID: UUID, nodeLabel: String?) -> Bool {
         spaceServer != nil && spaceServerOwner == spaceID && activeSpaceParams?.node.label == nodeLabel
+    }
+
+    func activeNodeSnapshot() -> (id: UUID, localPort: Int, node: ProxyNode)? {
+        activeSpaceParams
     }
 
     /// 前台恢复或长时静默后检查当前空间代理监听是否仍存活，如已被系统/NAT断开则自动重载。
@@ -346,10 +468,12 @@ final class CoreManager: ObservableObject {
 
     private func startKeepAliveLoop(spaceID: UUID, localPort: Int) {
         keepAliveTask?.cancel()
+        keepAliveGeneration &+= 1
+        let expectedGen = keepAliveGeneration
         keepAliveTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 25_000_000_000)
-                guard !Task.isCancelled, let self else { break }
+                guard !Task.isCancelled, let self, self.keepAliveGeneration == expectedGen else { break }
                 guard self.spaceServer != nil, self.spaceServerOwner == spaceID else { break }
                 let portAlive = await SpeedTester.tcpLatency(host: "127.0.0.1", port: localPort, timeout: 0.5) != nil
                 if !portAlive, let params = self.activeSpaceParams, params.id == spaceID {
@@ -599,25 +723,41 @@ final class CoreManager: ObservableObject {
     /// 关掉一个空间的内核（代理关了 / 空间删了 / 切走的时候调）。
     /// 不抛错：关不掉也别挡着用户。关服务也走 coreQueue，
     /// 不和正在进行的启动抢同一个服务。
+    func activeSnapshot() -> (state: CoreState, ownerID: UUID?, port: Int?, nodeLabel: String?) {
+        (state, spaceServerOwner, activeSpaceParams?.localPort, activeSpaceParams?.node.label)
+    }
+
     func stopCore(for space: Space) {
+        if let active = activeSpaceParams, active.id == space.id {
+            invalidateNodeVerification(for: active.node)
+        }
         guard spaceServerOwner == space.id, let box = spaceServer else { return }
+        keepAliveGeneration &+= 1
         keepAliveTask?.cancel()
         keepAliveTask = nil
+        state = .stopping
         activeSpaceParams = nil
         spaceServer = nil
         spaceServerOwner = nil
         closeService(box)
+        state = .stopped
     }
 
     /// 切空间时旧空间的内核不用留着：下一个空间会重载配置。
     func stopSpaceCore() {
+        keepAliveGeneration &+= 1
         keepAliveTask?.cancel()
         keepAliveTask = nil
         activeSpaceParams = nil
-        guard let box = spaceServer else { return }
+        guard let box = spaceServer else {
+            state = .stopped
+            return
+        }
+        state = .stopping
         spaceServer = nil
         spaceServerOwner = nil
         closeService(box)
+        state = .stopped
     }
 
 }
