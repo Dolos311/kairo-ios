@@ -80,5 +80,11 @@ let creditedProjects: [CreditedProject] = [
     CreditedProject(repo: "line-inc/linebrowser", author: "line-inc", title: "Line Browser", whatWeBorrowed: "原生 Swift + WKWebView 隐私浏览：WKContentRuleList 声明式底层追踪拦截思路。", license: "MIT"),
     CreditedProject(repo: "vikrant-project/AuraBrowser", author: "vikrant-project", title: "Aura Browser", whatWeBorrowed: "iOS 原生 WebKit 规则编译与防追踪结构参考（ContentBlocker）。", license: "MIT"),
     CreditedProject(repo: "sihuangtech/ip-purity-checker", author: "sihuangtech", title: "IPurity", whatWeBorrowed: "0–100 可解释 IP 纯净度评分与代理/机房风险分级思路（ProxyManager.IPPurityReport）。", license: "MIT"),
+    CreditedProject(repo: "monkshark/masque", author: "monkshark", title: "Masque", whatWeBorrowed: "同源内联 Blob Web Worker 指纹/语言上下文同步拦截参考。", license: "MIT"),
+    CreditedProject(repo: "shawn-li-zh/CthulhuJs", author: "shawn-li-zh", title: "CthulhuJs", whatWeBorrowed: "Worker 通信拦截与页面伪装同步注入架构参考。", license: "MIT"),
+    CreditedProject(repo: "chromebin/voidex", author: "chromebin", title: "Voidex", whatWeBorrowed: "语音合成 getVoices 过滤及移动硬件属性一致性对照。", license: "MIT"),
+    CreditedProject(repo: "ProxyShard/ShardBrowser", author: "ProxyShard", title: "ShardBrowser", whatWeBorrowed: "移动端语音、WebGPU、字体与身份一致性检查对照表。", license: "MIT"),
+    CreditedProject(repo: "Lorenzo-Coslado/fingerprinter-js", author: "Lorenzo-Coslado", title: "fingerprinter-js", whatWeBorrowed: "本地轻量指纹自检与一致性核查诊断思路。", license: "MIT"),
+    CreditedProject(repo: "aloth/trackless-links", author: "aloth", title: "Trackless Links", whatWeBorrowed: "分享追踪参数（si/spm 等）清理与阻止网页外跳第三方 App 隔离保护。", license: "GPL-3.0"),
     CreditedProject(repo: "fingerprintjs/fingerprintjs", author: "fingerprintjs", title: "FingerprintJS", whatWeBorrowed: "浏览器指纹信号全清单，逐项核对指纹注入覆盖了哪些、漏了哪些（docs/ANTIDETECT.md）。", license: "MIT"),
 ]
