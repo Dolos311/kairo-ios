@@ -476,6 +476,113 @@ enum FingerprintScript {
             }
           }
         } catch (e) {}
+        // ---- 定位、电池与传感器防泄漏（voidex / Protect-your-fingers 思路） ----
+        // 防止网页读取真机 GPS 坐标或电池状态，避免与代理归属地/时区冲突。
+        try {
+          if (navigator.geolocation) {
+            var denyGeo = function(success, error) {
+              if (typeof error === "function") {
+                setTimeout(function() {
+                  error({ code: 1, message: "User denied Geolocation", PERMISSION_DENIED: 1, POSITION_UNAVAILABLE: 2, TIMEOUT: 3 });
+                }, 0);
+              }
+            };
+            spoofMethod(navigator.geolocation, "getCurrentPosition", function(orig, args) {
+              denyGeo(args[0], args[1]);
+            });
+            spoofMethod(navigator.geolocation, "watchPosition", function(orig, args) {
+              denyGeo(args[0], args[1]);
+              return 0;
+            });
+          }
+          if ("getBattery" in Navigator.prototype) {
+            try { delete Navigator.prototype.getBattery; } catch (_) {}
+          }
+          if ("getBattery" in navigator) {
+            try { delete navigator.getBattery; } catch (_) {}
+          }
+          if (typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission === "function") {
+            spoofMethod(DeviceMotionEvent, "requestPermission", function() {
+              return Promise.resolve("denied");
+            });
+          }
+          if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
+            spoofMethod(DeviceOrientationEvent, "requestPermission", function() {
+              return Promise.resolve("denied");
+            });
+          }
+        } catch (e) {}
+        // ---- 上传图片 EXIF/GPS 自动脱敏（mshibl/Exif-Stripper 思路） ----
+        // 在文件选择触发时重绘 JPEG/PNG/WebP 像素，剥离相机型号、拍摄时间与 GPS 坐标。
+        try {
+          if (typeof document !== "undefined" && typeof DataTransfer === "function" && typeof File === "function") {
+            window.__kairoExifStripper = true;
+            document.addEventListener("change", function(evt) {
+              try {
+                var input = evt && evt.target;
+                if (!input || input.tagName !== "INPUT" || input.type !== "file") { return; }
+                if (input.__kairoStripping) { input.__kairoStripping = false; return; }
+                var files = input.files;
+                if (!files || files.length === 0) { return; }
+                var hasImage = false;
+                for (var i = 0; i < files.length; i++) {
+                  var mt = String(files[i].type || "").toLowerCase();
+                  if (mt === "image/jpeg" || mt === "image/png" || mt === "image/webp") { hasImage = true; break; }
+                }
+                if (!hasImage) { return; }
+                evt.stopImmediatePropagation();
+                evt.preventDefault();
+                var tasks = Array.prototype.map.call(files, function(file) {
+                  return new Promise(function(resolve) {
+                    var mt2 = String(file.type || "").toLowerCase();
+                    if (mt2 !== "image/jpeg" && mt2 !== "image/png" && mt2 !== "image/webp") {
+                      resolve(file);
+                      return;
+                    }
+                    var url = URL.createObjectURL(file);
+                    var img = new Image();
+                    img.onload = function() {
+                      try {
+                        var c = document.createElement("canvas");
+                        c.width = img.naturalWidth || img.width;
+                        c.height = img.naturalHeight || img.height;
+                        var cx = c.getContext("2d");
+                        if (!cx || c.width === 0 || c.height === 0) {
+                          URL.revokeObjectURL(url);
+                          resolve(file);
+                          return;
+                        }
+                        cx.drawImage(img, 0, 0);
+                        c.toBlob(function(blob) {
+                          URL.revokeObjectURL(url);
+                          if (!blob) { resolve(file); return; }
+                          resolve(new File([blob], file.name, { type: mt2, lastModified: Date.now() }));
+                        }, mt2, 0.94);
+                      } catch (_) {
+                        URL.revokeObjectURL(url);
+                        resolve(file);
+                      }
+                    };
+                    img.onerror = function() {
+                      URL.revokeObjectURL(url);
+                      resolve(file);
+                    };
+                    img.src = url;
+                  });
+                });
+                Promise.all(tasks).then(function(cleaned) {
+                  try {
+                    var dt = new DataTransfer();
+                    cleaned.forEach(function(f) { dt.items.add(f); });
+                    input.files = dt.files;
+                    input.__kairoStripping = true;
+                    input.dispatchEvent(new Event("change", { bubbles: true }));
+                  } catch (_) {}
+                });
+              } catch (_) {}
+            }, true);
+          }
+        } catch (e) {}
         })();
         """
     }
