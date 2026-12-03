@@ -288,6 +288,12 @@ struct OnboardingLoginView: View {
             }
             let dataStore = WKWebsiteDataStore(forIdentifier: draftSpace.dataStoreID)
             try await ProxyManager.apply(space: draftSpace, to: dataStore)
+            if draftSpace.proxy.kind == .local,
+               let subID = UUID(uuidString: draftSpace.proxy.subscriptionID ?? ""),
+               let label = draftSpace.proxy.nodeLabel,
+               let node = subscriptionStore.node(subscriptionID: subID, label: label) {
+                CoreManager.shared.markNodeVerified(node)
+            }
             stage = .reportReady
         } catch {
             CoreManager.shared.stopCore(for: draftSpace)
