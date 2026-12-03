@@ -59,7 +59,7 @@ struct SettingsView: View {
                 // 关于
                 Section("关于") {
                     Button("致谢与参考项目") { showCredits = true }
-                    Text("Kairo v0.6.0")
+                    Text("Kairo v0.6.2")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
