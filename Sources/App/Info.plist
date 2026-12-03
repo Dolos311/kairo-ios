@@ -9,9 +9,9 @@
     <key>CFBundleName</key>
     <string>Kairo</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.5.9</string>
+    <string>0.6.0</string>
     <key>CFBundleVersion</key>
-    <string>59</string>
+    <string>60</string>
     <key>LSRequiresIPhoneOS</key>
     <true/>
     <key>UILaunchStoryboardName</key>
@@ -21,6 +21,8 @@
     <key>UISupportedInterfaceOrientations</key>
     <array><string>UIInterfaceOrientationPortrait</string></array>
     <!-- Camera is only for QR sync, added later. No permission is requested at launch. -->
+    <key>NSFaceIDUsageDescription</key>
+    <string>使用面容 ID 解锁 Kairo 以保护独立空间与对话隐私。</string>
     <key>NSCameraUsageDescription</key>
     <string>Scan a sync QR code to import a Space.</string>
     <key>NSLocalNetworkUsageDescription</key>
