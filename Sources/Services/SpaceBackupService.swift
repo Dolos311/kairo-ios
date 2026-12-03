@@ -29,7 +29,7 @@ enum SpaceBackupService {
         var canvasFarbling: Bool
     }
 
-    static func exportJSON(spaces: [Space], appVersion: String = "0.7.1") throws -> Data {
+    static func exportJSON(spaces: [Space], appVersion: String = "0.7.3") throws -> Data {
         let exported = spaces.map { s in
             ExportedSpace(
                 name: s.name,
