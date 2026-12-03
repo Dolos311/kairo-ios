@@ -129,12 +129,18 @@ struct SubscriptionsView: View {
 /// 一个订阅的节点列表：点一个节点就换成当前空间的代理，立刻生效。
 private struct SubscriptionDetailView: View {
     @EnvironmentObject private var store: SpaceStore
+    @EnvironmentObject private var subscriptionStore: SubscriptionStore
     @EnvironmentObject private var browserState: BrowserState
     @EnvironmentObject private var speedTestStore: SpeedTestStore
 
     let subscription: Subscription
     @State private var switchingNodeID: UUID?
     @State private var errorMessage: String?
+    @State private var pendingInsecureNode: ProxyNode?
+
+    private var liveSubscription: Subscription {
+        subscriptionStore.subscription(id: subscription.id) ?? subscription
+    }
 
     var body: some View {
         List {
@@ -143,17 +149,21 @@ private struct SubscriptionDetailView: View {
             }
             Section {
                 Button("测速全部节点") {
-                    Task { await speedTestStore.testAll(nodes: subscription.nodes) }
+                    Task { await speedTestStore.testAll(nodes: liveSubscription.nodes) }
                 }
                 Text("测速只发一个轻量请求，不发浏览流量。协议节点测的是走内核的完整路径；HTTP / SOCKS5 节点测的是直连节点服务器的延迟。")
                     .font(.footnote).foregroundStyle(.secondary)
             }
-            ForEach(subscription.nodes) { node in
+            ForEach(liveSubscription.nodes) { node in
                 let isCurrent = store.activeSpace?.proxy.nodeLabel == node.label
                 let isSwitching = switchingNodeID == node.id
                 let regionSupported = AIRegionPolicy.isSupported(countryCode: node.country)
                 Button {
-                    Task { await switchTo(node) }
+                    if node.skipCertVerify && !node.allowInsecureConfirmed {
+                        pendingInsecureNode = node
+                    } else {
+                        Task { await switchTo(node) }
+                    }
                 } label: {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
@@ -163,6 +173,13 @@ private struct SubscriptionDetailView: View {
                                 .foregroundStyle(regionSupported ? .primary : .secondary)
                             Text("\(node.proto.uppercased()) · \(node.host):\(node.port)")
                                 .font(.caption).foregroundStyle(.secondary)
+                            if node.skipCertVerify {
+                                Text(node.allowInsecureConfirmed
+                                     ? "已确认跳过代理 TLS 证书校验（网站 HTTPS 仍校验）"
+                                     : "默认校验证书（订阅要求跳过 TLS 校验，点击需确认）")
+                                    .font(.caption2)
+                                    .foregroundStyle(.orange)
+                            }
                             if !regionSupported {
                                 Text("AI 不支持该地区（\(node.country ?? "受限")）")
                                     .font(.caption).foregroundStyle(.red)
@@ -181,10 +198,19 @@ private struct SubscriptionDetailView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(isSwitching || !regionSupported)
-                // 长按一个节点，单独测它。
+                // 长按一个节点，单独测它或管理代理 TLS 校验策略。
                 .contextMenu {
                     Button("测速") {
                         Task { await speedTestStore.test(node: node) }
+                    }
+                    if node.skipCertVerify {
+                        Button(node.allowInsecureConfirmed ? "恢复代理 TLS 证书校验" : "确认跳过代理 TLS 证书校验") {
+                            do {
+                                try subscriptionStore.setInsecureConfirmed(!node.allowInsecureConfirmed, for: node.id, in: subscription.id)
+                            } catch {
+                                errorMessage = "保存证书校验设置失败：\(error.localizedDescription)"
+                            }
+                        }
                     }
                 }
             }
@@ -205,19 +231,54 @@ private struct SubscriptionDetailView: View {
             Text("点一个节点就换成当前空间的代理，立刻生效。VMess / VLESS / Trojan / SS / AnyTLS 节点走进程内内核（v0.3，libbox），点一下就起，起不来这个空间就离线，不会直连。")
                 .font(.footnote).foregroundStyle(.secondary)
         }
-        .navigationTitle(subscription.name)
+        .navigationTitle(liveSubscription.name)
         .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog(
+            "确认代理 TLS 证书校验策略",
+            isPresented: Binding(
+                get: { pendingInsecureNode != nil },
+                set: { if !$0 { pendingInsecureNode = nil } }
+            ),
+            presenting: pendingInsecureNode
+        ) { node in
+            Button("确认跳过代理节点 TLS 校验并切换", role: .destructive) {
+                pendingInsecureNode = nil
+                Task {
+                    do {
+                        try subscriptionStore.setInsecureConfirmed(true, for: node.id, in: subscription.id)
+                        let updated = subscriptionStore.node(subscriptionID: subscription.id, label: node.label) ?? node
+                        await switchTo(updated)
+                    } catch {
+                        errorMessage = "保存证书策略失败：\(error.localizedDescription)"
+                    }
+                }
+            }
+            Button("保持默认严格校验证书并尝试切换") {
+                pendingInsecureNode = nil
+                Task { await switchTo(node) }
+            }
+            Button("取消", role: .cancel) {
+                pendingInsecureNode = nil
+            }
+        } message: { node in
+            Text("节点「\(node.label)」在订阅中要求跳过代理 TLS 证书校验（insecure）。Kairo 默认校验证书以防止中间人篡改；即使跳过代理节点证书校验，目标 AI 网站的端到端 HTTPS 证书仍会由系统与 WebKit 严格校验。")
+        }
     }
 
     private func switchTo(_ node: ProxyNode) async {
         guard let space = store.activeSpace else { return }
         switchingNodeID = node.id
+        errorMessage = nil
         defer { switchingNodeID = nil }
+        let previousNode = subscriptionStore.node(
+            subscriptionID: UUID(uuidString: space.proxy.subscriptionID ?? ""),
+            label: space.proxy.nodeLabel
+        )
         do {
-            try await store.applyProxy(node: node, subscriptionID: subscription.id, to: space)
+            try await store.applyProxy(node: node, subscriptionID: subscription.id, to: space, previousNode: previousNode)
             browserState.reload()
         } catch {
-            errorMessage = "切换失败，空间保持离线：\(error.localizedDescription)"
+            errorMessage = "切换失败，空间状态已回滚：\(error.localizedDescription)"
         }
     }
 
