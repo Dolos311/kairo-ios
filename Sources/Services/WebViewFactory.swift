@@ -10,8 +10,7 @@ enum WebViewFactory {
     static func makeWebView(for space: Space) -> WKWebView {
         CrashTrace.log("WebViewFactory.makeWebView store")
         let dataStore = WKWebsiteDataStore(forIdentifier: space.dataStoreID)
-        if dataStore.proxyConfigurations.isEmpty,
-           let configs = try? ProxyManager.proxyConfigurations(for: space.proxy) {
+        if let configs = try? ProxyManager.proxyConfigurations(for: space.proxy) {
             CrashTrace.log("WebViewFactory.makeWebView proxyAssign")
             dataStore.proxyConfigurations = configs
         }
