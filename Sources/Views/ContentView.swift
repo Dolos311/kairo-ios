@@ -1,11 +1,12 @@
 import SwiftUI
+import UIKit
 
 /// 主界面：一个空间就是一个完整浏览器，切换空间就是换一个人。
 ///
-/// 悬浮头像按钮由 `DraggableSpaceOrb`（UIKit `UIButton.Configuration.glass()` + `UIPanGestureRecognizer`）实现：
-/// - 拖动时直接通过 CoreAnimation 位移并取消菜单高亮，彻底无残影；
-/// - 点按或长按上下滑动即选 iOS 26 原生系统级液态玻璃菜单；
-/// - 菜单顶部显示当前空间延迟彩点、速度、国旗与节点名，点击进入「IP 纯净度与 VPN 控制」新面板。
+/// 悬浮头像按钮使用 SwiftUI 原生 `Menu` + `.glassEffect(.regular, in: .circle)`：
+/// - 不叠加 `.interactive()` 形变缓冲且拖动期间禁用动画事务，实现跟手实时拖动且无残影；
+/// - 点按或长按上下滑动呼出 iOS 26 原生系统级液态玻璃菜单；
+/// - 菜单顶部极简展示「延迟彩点 · 节点延迟 · 真实代理国旗与国家 ›」，切换空间保留自定义头像与前置勾选。
 struct ContentView: View {
     @EnvironmentObject private var store: SpaceStore
     @EnvironmentObject private var subscriptionStore: SubscriptionStore
@@ -19,6 +20,7 @@ struct ContentView: View {
 
     @AppStorage("kairo.orbX") private var orbOffsetX: Double = 0
     @AppStorage("kairo.orbY") private var orbOffsetY: Double = 56
+    @GestureState private var dragTranslation: CGSize = .zero
 
     var body: some View {
         ZStack {
@@ -52,37 +54,94 @@ struct ContentView: View {
                 GeometryReader { geo in
                     let maxLeft = max(0, geo.size.width - 68)
                     let maxBottom = max(56, geo.size.height - 64)
-                    let clampedX = min(max(CGFloat(orbOffsetX), -maxLeft), 0)
-                    let clampedY = min(max(CGFloat(orbOffsetY), 8), maxBottom)
+                    let clampedX = min(max(CGFloat(orbOffsetX) + dragTranslation.width, -maxLeft), 0)
+                    let clampedY = min(max(CGFloat(orbOffsetY) + dragTranslation.height, 8), maxBottom)
                     let currentNode = resolveNode(for: space)
+                    let status = statusSummary(for: space, node: currentNode)
 
                     VStack {
                         HStack {
                             Spacer()
-                            DraggableSpaceOrb(
-                                activeSpace: space,
-                                spaces: store.spaces,
-                                speedResults: speedTestStore.results,
-                                currentNode: currentNode,
-                                hasSessionIssue: browserState.sessionIssue != nil,
-                                maxLeft: maxLeft,
-                                maxBottom: maxBottom,
-                                offsetX: $orbOffsetX,
-                                offsetY: $orbOffsetY,
-                                onOpenSecurityAndVPN: { showSecurityCheck = true },
-                                onWipeAndRelogin: {
-                                    Task {
-                                        await store.wipeSpaceData(space)
-                                        browserState.sessionIssue = nil
-                                        browserState.load(urlString: space.homepageURL)
+                            Menu {
+                                // 1. 顶部极简状态：彩点 + 延迟 + 真实国旗与国家 + >
+                                Button {
+                                    showSecurityCheck = true
+                                } label: {
+                                    Label {
+                                        Text("\(status.title)  ›")
+                                    } icon: {
+                                        Image(uiImage: Self.renderDotImage(color: status.color))
                                     }
-                                },
-                                onSwitchSpace: { target in store.switchTo(target) },
-                                onCreateSpace: { showCreateSpace = true },
-                                onOpenSettings: { showSettings = true }
+                                }
+
+                                if browserState.sessionIssue != nil {
+                                    Button(role: .destructive) {
+                                        Task {
+                                            await store.wipeSpaceData(space)
+                                            browserState.sessionIssue = nil
+                                            browserState.load(urlString: space.homepageURL)
+                                        }
+                                    } label: {
+                                        Label("一键清理会话并重登", systemImage: "exclamationmark.triangle")
+                                    }
+                                }
+
+                                // 2. 切换空间：显示自定义头像，当前空间前置勾选
+                                if store.spaces.count > 1 {
+                                    Section("切换空间") {
+                                        ForEach(store.spaces) { item in
+                                            Toggle(isOn: Binding(
+                                                get: { item.id == store.activeSpaceID },
+                                                set: { _ in store.switchTo(item) }
+                                            )) {
+                                                Label {
+                                                    Text(item.name)
+                                                } icon: {
+                                                    Image(uiImage: Self.renderAvatarImage(for: item, size: 24))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Divider()
+
+                                // 3. 新建空间与设置
+                                Button {
+                                    showCreateSpace = true
+                                } label: {
+                                    Label("新建空间", systemImage: "plus")
+                                }
+
+                                Button {
+                                    showSettings = true
+                                } label: {
+                                    Label("设置", systemImage: "gearshape")
+                                }
+                            } label: {
+                                SpaceAvatarView(space: space, size: 30)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Circle())
+                            }
+                            .menuOrder(.fixed)
+                            .glassEffect(.regular, in: .circle)
+                            .simultaneousGesture(
+                                DragGesture(minimumDistance: 8)
+                                    .updating($dragTranslation) { value, state, _ in
+                                        state = value.translation
+                                    }
+                                    .onEnded { value in
+                                        orbOffsetX = Double(min(max(CGFloat(orbOffsetX) + value.translation.width, -maxLeft), 0))
+                                        orbOffsetY = Double(min(max(CGFloat(orbOffsetY) + value.translation.height, 8), maxBottom))
+                                    }
                             )
-                            .frame(width: 44, height: 44)
                             .offset(x: clampedX, y: clampedY)
+                            .transaction { transaction in
+                                if dragTranslation != .zero {
+                                    transaction.animation = nil
+                                }
+                            }
+                            .accessibilityLabel("当前空间：\(space.name)，点按或长按上下滑动选择，拖动换位置")
                         }
                         .padding(.trailing, 12)
                         Spacer()
@@ -125,5 +184,78 @@ struct ContentView: View {
         guard let subID = UUID(uuidString: space.proxy.subscriptionID ?? ""),
               let label = space.proxy.nodeLabel else { return nil }
         return subscriptionStore.node(subscriptionID: subID, label: label)
+    }
+
+    private func statusSummary(for space: Space, node: ProxyNode?) -> (color: UIColor, title: String) {
+        guard space.proxyEnabled, space.proxy.kind != .none else {
+            return (.systemRed, "已关闭 VPN")
+        }
+        let speedText: String
+        let dotColor: UIColor
+        if let node, let res = speedTestStore.results[node.id] {
+            switch res {
+            case .ms(let ms):
+                speedText = "\(ms) ms"
+                dotColor = ms < 300 ? .systemGreen : (ms <= 800 ? .systemYellow : .systemRed)
+            case .testing:
+                speedText = "测速中"
+                dotColor = .systemYellow
+            case .failed:
+                speedText = "超时"
+                dotColor = .systemRed
+            }
+        } else {
+            speedText = "在线"
+            dotColor = .systemGreen
+        }
+
+        let cc = (space.pinnedExitCountry ?? space.proxy.country)?.uppercased()
+        let flag = cc.map(Self.flagEmoji(for:)) ?? ""
+        let countryName = cc.flatMap { Locale(identifier: "zh_CN").localizedString(forRegionCode: $0) } ?? (cc ?? "未知地区")
+        let regionText = flag.isEmpty ? countryName : "\(flag) \(countryName)"
+        return (dotColor, "\(speedText) · \(regionText)")
+    }
+
+    private static func flagEmoji(for code: String) -> String {
+        guard code.count == 2 else { return "" }
+        let base: UInt32 = 127397
+        var scalars = String.UnicodeScalarView()
+        for v in code.unicodeScalars {
+            if let s = UnicodeScalar(base + v.value) { scalars.append(s) }
+        }
+        return String(scalars)
+    }
+
+    private static func renderAvatarImage(for space: Space, size: CGFloat) -> UIImage {
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: size, height: size))
+        let img = renderer.image { ctx in
+            let rect = CGRect(origin: .zero, size: CGSize(width: size, height: size))
+            UIBezierPath(ovalIn: rect).addClip()
+            if let data = space.avatarImageData, let raw = UIImage(data: data) {
+                let scale = max(size / raw.size.width, size / raw.size.height)
+                let w = raw.size.width * scale
+                let h = raw.size.height * scale
+                raw.draw(in: CGRect(x: (size - w) / 2, y: (size - h) / 2, width: w, height: h))
+            } else {
+                UIColor.secondarySystemFill.setFill()
+                ctx.fill(rect)
+                let font = UIFont.systemFont(ofSize: size * 0.56)
+                let attrs: [NSAttributedString.Key: Any] = [.font: font]
+                let text = space.emoji as NSString
+                let tSize = text.size(withAttributes: attrs)
+                text.draw(at: CGPoint(x: (size - tSize.width) / 2, y: (size - tSize.height) / 2), withAttributes: attrs)
+            }
+        }
+        return img.withRenderingMode(.alwaysOriginal)
+    }
+
+    private static func renderDotImage(color: UIColor) -> UIImage {
+        let size: CGFloat = 12
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: size, height: size))
+        let img = renderer.image { _ in
+            color.setFill()
+            UIBezierPath(ovalIn: CGRect(x: 1, y: 1, width: 10, height: 10)).fill()
+        }
+        return img.withRenderingMode(.alwaysOriginal)
     }
 }
