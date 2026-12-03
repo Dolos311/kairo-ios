@@ -133,3 +133,9 @@ GPL/AGPL 组件（sing-box 等）以独立的 sidecar 或内嵌框架使用，
 - **vikrant-project/AuraBrowser** (MIT) — iOS 原生 WebKit 规则编译结构
 
 - **sihuangtech/ip-purity-checker** (MIT) — https://github.com/sihuangtech/ip-purity-checker — 0–100 可解释 IP 纯净度评分与风险分级模型。
+- **monkshark/masque** (MIT) — https://github.com/monkshark/masque — 同源内联 Blob Web Worker 指纹/语言上下文同步拦截参考。
+- **shawn-li-zh/CthulhuJs** (MIT) — https://github.com/shawn-li-zh/CthulhuJs — Worker 通信拦截与页面伪装同步注入架构参考。
+- **chromebin/voidex** (MIT) — https://github.com/chromebin/voidex — 语音合成 getVoices 过滤及移动硬件属性一致性对照。
+- **ProxyShard/ShardBrowser** (MIT) — https://github.com/ProxyShard/ShardBrowser — 移动端语音、WebGPU、字体与身份一致性检查对照表。
+- **Lorenzo-Coslado/fingerprinter-js** (MIT) — https://github.com/Lorenzo-Coslado/fingerprinter-js — 本地轻量指纹自检与一致性核查诊断思路。
+- **aloth/trackless-links** (GPL-3.0) — https://github.com/aloth/trackless-links — 分享追踪参数（si/spm 等）清理与阻止网页外跳第三方 App 隔离保护。
