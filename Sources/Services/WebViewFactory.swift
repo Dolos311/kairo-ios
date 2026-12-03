@@ -219,7 +219,7 @@ enum WebViewFactory {
             for (var i = 0; i < subresourceAttrs.length; i++) {
               var attr = subresourceAttrs[i];
               var val = el.getAttribute(attr);
-              if (val && /^http:\/\//i.test(val)) {
+              if (val && /^http:\\/\\//i.test(val)) {
                 var up = upgradeURL(val, false);
                 if (up !== val) { el.setAttribute(attr, up); }
               }
@@ -229,7 +229,7 @@ enum WebViewFactory {
             var origSetAttr = Element.prototype.setAttribute;
             Element.prototype.setAttribute = function(name, value) {
               var lower = String(name || "").toLowerCase();
-              if ((lower === "src" || lower === "href" || lower === "action") && typeof value === "string" && /^http:\/\//i.test(value)) {
+              if ((lower === "src" || lower === "href" || lower === "action") && typeof value === "string" && /^http:\\/\\//i.test(value)) {
                 value = upgradeURL(value, false);
               }
               return origSetAttr.call(this, name, value);
