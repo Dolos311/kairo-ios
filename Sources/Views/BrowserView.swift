@@ -132,6 +132,50 @@ struct BrowserView: View {
                         try await CoreManager.shared.startCore(for: space, node: node)
                         CrashTrace.log("BrowserView.task startCore ok")
                     }
+                    let currentNode: ProxyNode? = {
+                        guard space.proxy.kind == .local,
+                              let subID = UUID(uuidString: space.proxy.subscriptionID ?? ""),
+                              let label = space.proxy.nodeLabel else { return nil }
+                        return subscriptionStore.node(subscriptionID: subID, label: label)
+                    }()
+                    let canFastResume = space.proxyEnabled
+                        && space.pinnedExitIP != nil
+                        && space.pinnedExitCountry != nil
+                        && space.fingerprint.isCoherent(with: space.pinnedExitCountry)
+                        && (currentNode.map { CoreManager.shared.isNodeVerifiedInSession($0) } ?? false)
+
+                    if canFastResume {
+                        await ContentBlocker.prepare()
+                        let dataStore = WKWebsiteDataStore(forIdentifier: space.dataStoreID)
+                        if dataStore.proxyConfigurations.isEmpty,
+                           let configs = try? ProxyManager.proxyConfigurations(for: space.proxy) {
+                            dataStore.proxyConfigurations = configs
+                        }
+                        proxyReady = true
+                        Task {
+                            let quick = await ProxyManager.quickExitIPCheck(proxy: space.proxy)
+                            if let cc = quick.countryCode {
+                                if let reason = AIRegionPolicy.blockedReason(for: cc) {
+                                    CoreManager.shared.stopCore(for: space)
+                                    proxyReady = false
+                                    loadError = "\(reason) 已断开连接，不会直连。"
+                                    return
+                                }
+                                if !space.fingerprint.isCoherent(with: cc) {
+                                    CoreManager.shared.stopCore(for: space)
+                                    proxyReady = false
+                                    loadError = "实际出口地区（\(cc)）与指纹时区不一致，已断开连接。"
+                                    return
+                                }
+                            }
+                            if let newIP = quick.ip, let oldIP = space.pinnedExitIP, !oldIP.isEmpty, newIP != oldIP {
+                                proxyReady = false
+                                driftedIP = (oldIP: oldIP, newIP: newIP)
+                            }
+                        }
+                        return
+                    }
+
                     CrashTrace.log("BrowserView.task IPPurityCheck")
                     let purity = await ProxyManager.checkIPPurity(proxy: space.proxy)
                     guard purity.isAllowed else {
@@ -146,6 +190,9 @@ struct BrowserView: View {
                     let dataStore = WKWebsiteDataStore(forIdentifier: space.dataStoreID)
                     CrashTrace.log("BrowserView.task ProxyManager.apply")
                     try await ProxyManager.apply(space: space, to: dataStore)
+                    if let currentNode {
+                        CoreManager.shared.markNodeVerified(currentNode)
+                    }
                     if let currentIP = purity.exitIP {
                         if let oldIP = space.pinnedExitIP, !oldIP.isEmpty, oldIP != currentIP {
                             driftedIP = (oldIP: oldIP, newIP: currentIP)
@@ -157,13 +204,7 @@ struct BrowserView: View {
                 }
                 CrashTrace.log("BrowserView.task proxyReady=true")
                 proxyReady = true
-                // 自动触发一次实时测速，确保菜单绿点旁立即显示真实 ms 延迟
-                if space.proxy.kind == .local,
-                   let subID = UUID(uuidString: space.proxy.subscriptionID ?? ""),
-                   let label = space.proxy.nodeLabel,
-                   let node = subscriptionStore.node(subscriptionID: subID, label: label) {
-                    Task { await speedTestStore.test(node: node) }
-                }
+
             } catch {
                 // 失败要写原因：内核哪一步失败、节点为什么不通，
                 // 都在 error 里，别只写一句“代理没准备好”。
