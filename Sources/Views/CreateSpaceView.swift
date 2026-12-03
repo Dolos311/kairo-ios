@@ -449,10 +449,7 @@ struct CreateSpaceView: View {
         } else {
             index = store.spaces.count
         }
-        var cfg = SpaceStore.proxyConfig(for: node, subscriptionID: subID, spaceIndex: index)
-        if cfg.kind == .local {
-            cfg.localPort = existing?.proxy.localPort ?? store.nextLocalPort(excluding: existing?.id)
-        }
+        let cfg = SpaceStore.proxyConfig(for: node, subscriptionID: subID, spaceIndex: index)
         return cfg
     }
 
