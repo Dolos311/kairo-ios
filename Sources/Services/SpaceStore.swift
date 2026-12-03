@@ -166,8 +166,10 @@ final class SpaceStore: ObservableObject {
 
     func switchTo(_ space: Space) {
         guard activeSpaceID != space.id else { return }
-        // 切换前先关停旧空间内核与保活循环（保留旧空间的数据仓库与登录态静默封存），避免切空间瞬间端口重叠或尾部串线。
-        CoreManager.shared.stopSpaceCore()
+        // 仅当目标空间不使用本地内核时关停内核；同用本地内核时由 startCore 判断是否热复用同一隧道。
+        if !space.proxyEnabled || space.proxy.kind != .local {
+            CoreManager.shared.stopSpaceCore()
+        }
         activeSpaceID = space.id
         var updated = space
         updated.lastUsedAt = Date()
