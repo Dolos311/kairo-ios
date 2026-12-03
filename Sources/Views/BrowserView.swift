@@ -107,35 +107,51 @@ struct BrowserView: View {
             driftedIP = nil
             CrashTrace.log("BrowserView.task start id=\(space.id.uuidString)")
             do {
-                if space.proxy.kind == .local,
-                   let subID = UUID(uuidString: space.proxy.subscriptionID ?? ""),
-                   let label = space.proxy.nodeLabel,
-                   let node = subscriptionStore.node(subscriptionID: subID, label: label),
-                   !CoreManager.shared.isCoreActive(spaceID: space.id, nodeLabel: label) {
-                    CrashTrace.log("BrowserView.task startCore")
-                    try await CoreManager.shared.startCore(for: space, node: node)
-                    CrashTrace.log("BrowserView.task startCore ok")
-                }
-                CrashTrace.log("BrowserView.task IPPurityCheck")
-                let purity = await ProxyManager.checkIPPurity(proxy: space.proxy)
-                guard purity.isAllowed else {
-                    CoreManager.shared.stopCore(for: space)
-                    throw ProxyManager.ProxyError.unsupportedRegion(purity.blockedReason ?? "出口 IP 未通过安全校验，已断开")
-                }
-                if let cc = purity.countryCode, !space.fingerprint.isCoherent(with: cc) {
-                    CoreManager.shared.stopCore(for: space)
-                    throw ProxyManager.ProxyError.coherenceFailed
-                }
-                await ContentBlocker.prepare()
-                let dataStore = WKWebsiteDataStore(forIdentifier: space.dataStoreID)
-                CrashTrace.log("BrowserView.task ProxyManager.apply")
-                try await ProxyManager.apply(space: space, to: dataStore)
-                if let currentIP = purity.exitIP {
-                    if let oldIP = space.pinnedExitIP, !oldIP.isEmpty, oldIP != currentIP {
-                        driftedIP = (oldIP: oldIP, newIP: currentIP)
-                        return
-                    } else {
-                        store.updatePinnedExitIP(currentIP, countryCode: purity.countryCode, for: space.id)
+                let alreadyVerifiedFromOnboarding: Bool = {
+                    guard space.proxyEnabled,
+                          space.pinnedExitIP != nil,
+                          space.pinnedExitCountry != nil else { return false }
+                    let ds = WKWebsiteDataStore(forIdentifier: space.dataStoreID)
+                    guard !ds.proxyConfigurations.isEmpty else { return false }
+                    if space.proxy.kind == .local {
+                        return CoreManager.shared.isCoreActive(spaceID: space.id, nodeLabel: space.proxy.nodeLabel)
+                    }
+                    return true
+                }()
+
+                if alreadyVerifiedFromOnboarding {
+                    await ContentBlocker.prepare()
+                } else {
+                    if space.proxy.kind == .local,
+                       let subID = UUID(uuidString: space.proxy.subscriptionID ?? ""),
+                       let label = space.proxy.nodeLabel,
+                       let node = subscriptionStore.node(subscriptionID: subID, label: label),
+                       !CoreManager.shared.isCoreActive(spaceID: space.id, nodeLabel: label) {
+                        CrashTrace.log("BrowserView.task startCore")
+                        try await CoreManager.shared.startCore(for: space, node: node)
+                        CrashTrace.log("BrowserView.task startCore ok")
+                    }
+                    CrashTrace.log("BrowserView.task IPPurityCheck")
+                    let purity = await ProxyManager.checkIPPurity(proxy: space.proxy)
+                    guard purity.isAllowed else {
+                        CoreManager.shared.stopCore(for: space)
+                        throw ProxyManager.ProxyError.unsupportedRegion(purity.blockedReason ?? "出口 IP 未通过安全校验，已断开")
+                    }
+                    if let cc = purity.countryCode, !space.fingerprint.isCoherent(with: cc) {
+                        CoreManager.shared.stopCore(for: space)
+                        throw ProxyManager.ProxyError.coherenceFailed
+                    }
+                    await ContentBlocker.prepare()
+                    let dataStore = WKWebsiteDataStore(forIdentifier: space.dataStoreID)
+                    CrashTrace.log("BrowserView.task ProxyManager.apply")
+                    try await ProxyManager.apply(space: space, to: dataStore)
+                    if let currentIP = purity.exitIP {
+                        if let oldIP = space.pinnedExitIP, !oldIP.isEmpty, oldIP != currentIP {
+                            driftedIP = (oldIP: oldIP, newIP: currentIP)
+                            return
+                        } else {
+                            store.updatePinnedExitIP(currentIP, countryCode: purity.countryCode, for: space.id)
+                        }
                     }
                 }
                 CrashTrace.log("BrowserView.task proxyReady=true")
@@ -280,6 +296,7 @@ struct MuseWebView: UIViewRepresentable {
         private let space: Space
         private var progressObservation: NSKeyValueObservation?
         private var lastAlignedURL: URL?
+        private var upgradedHTTPAttempts: Set<URL> = []
 
         init(state: BrowserState, space: Space) {
             self.state = state
@@ -300,6 +317,33 @@ struct MuseWebView: UIViewRepresentable {
             // trackless-links 思路：拦截网页试图拉起本地第三方 App 的自定义 Scheme，防止跳出独立隔离空间。
             let scheme = (url.scheme ?? "").lowercased()
             if !["http", "https", "about", "blob", "data"].contains(scheme) {
+                decisionHandler(.cancel)
+                return
+            }
+            // 强制防 HTTP 降级重定向（HTTPS-Only）：拦截明文 http://（含 3xx 跳转降级）并自动升级为 https://。
+            let httpsOnly = UserDefaults.standard.object(forKey: "httpsOnly") as? Bool ?? true
+            if scheme == "http" && httpsOnly {
+                if upgradedHTTPAttempts.contains(url) {
+                    decisionHandler(.cancel)
+                    let host = url.host ?? url.absoluteString
+                    Task { @MainActor in
+                        state.sessionIssue = "已拦截明文 HTTP 降级重定向：\(host)"
+                    }
+                    return
+                }
+                if var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+                    comps.scheme = "https"
+                    if comps.port == 80 { comps.port = nil }
+                    if let upgraded = comps.url {
+                        if upgradedHTTPAttempts.count > 64 { upgradedHTTPAttempts.removeAll() }
+                        upgradedHTTPAttempts.insert(url)
+                        decisionHandler(.cancel)
+                        var req = navigationAction.request
+                        req.url = upgraded
+                        webView.load(req)
+                        return
+                    }
+                }
                 decisionHandler(.cancel)
                 return
             }
