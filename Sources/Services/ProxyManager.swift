@@ -147,8 +147,9 @@ enum ProxyManager {
         case .none:
             throw ProxyError.noProxyConfigured
         case .local:
-            // In-process core / bridge listener for this Space.
-            guard let port = config.localPort, let nwPort = Self.nwPort(port) else {
+            // In-process core / bridge listener (unified active listener port).
+            let targetPort = (config.localPort == CoreManager.testPort) ? CoreManager.testPort : CoreManager.spacePort
+            guard let nwPort = Self.nwPort(targetPort) else {
                 throw ProxyError.noProxyConfigured
             }
             return [ProxyConfiguration(
@@ -316,6 +317,19 @@ enum ProxyManager {
     /// 多源聚合 IP 纯净度与归属地核验（严格走空间代理，绝不直连）。
     /// 并行查询 Cloudflare Trace / ipwho.is / ipinfo.io / FreeIPAPI，
     /// 任意来源命中受限地区（CN/HK/MO/RU等）、Tor 或多源归属地冲突即硬拦截断开。
+    /// 轻量出口 IP 复核（单源 Cloudflare Trace，用于切空间复用已验证节点时后台快速核对是否漂移或跨区）。
+    static func quickExitIPCheck(proxy: ProxyConfig) async -> (ip: String?, countryCode: String?) {
+        guard let configs = try? proxyConfigurations(for: proxy) else { return (nil, nil) }
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.proxyConfigurations = configs
+        cfg.timeoutIntervalForRequest = 4
+        cfg.timeoutIntervalForResource = 5
+        let session = URLSession(configuration: cfg)
+        defer { session.invalidateAndCancel() }
+        let finding = await fetchCloudflareTrace(session: session)
+        return (finding?.ip, finding?.countryCode)
+    }
+
     static func checkIPPurity(proxy: ProxyConfig) async -> IPPurityReport {
         guard let configs = try? proxyConfigurations(for: proxy) else {
             return IPPurityReport(
