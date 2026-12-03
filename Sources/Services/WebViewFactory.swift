@@ -124,22 +124,6 @@ enum WebViewFactory {
                 })();
                 """,
             injectionTime: .atDocumentStart, forMainFrameOnly: false))
-        let httpsOnly = UserDefaults.standard.object(forKey: "httpsOnly") as? Bool ?? true
-        if httpsOnly {
-            controller.addUserScript(WKUserScript(
-                source: """
-                    (function(){
-                      try {
-                        var u = document.createElement('meta');
-                        u.setAttribute('http-equiv', 'Content-Security-Policy');
-                        u.setAttribute('content', 'upgrade-insecure-requests');
-                        var h = document.head || document.documentElement;
-                        if (h) { h.insertBefore(u, h.firstChild); }
-                      } catch (_) {}
-                    })();
-                    """,
-                injectionTime: .atDocumentStart, forMainFrameOnly: false))
-        }
         controller.addUserScript(FingerprintScript.userScript(for: fingerprint, seed: seed))
     }
 
