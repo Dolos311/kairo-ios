@@ -19,21 +19,6 @@ extension View {
     func liquidGlassCircle() -> some View { modifier(LiquidGlassCircle()) }
 }
 
-/// 相邻玻璃控件共享系统采样区域，支持 iOS 26 原生形变过渡。
-struct LiquidGlassGroup<Content: View>: View {
-    let spacing: CGFloat
-    let content: Content
-
-    init(spacing: CGFloat = 12, @ViewBuilder content: () -> Content) {
-        self.spacing = spacing
-        self.content = content()
-    }
-
-    var body: some View {
-        GlassEffectContainer(spacing: spacing) { content }
-    }
-}
-
 struct SettingsGearButton: View {
     let action: () -> Void
     var body: some View {
