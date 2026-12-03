@@ -115,6 +115,9 @@ enum WebViewFactory {
                 """,
             injectionTime: .atDocumentStart, forMainFrameOnly: false))
         controller.addUserScript(FingerprintScript.userScript(for: fingerprint, seed: seed))
+        controller.addUserScript(WKUserScript(
+            source: SwitchDiagnostics.metadataObserverScriptSource(),
+            injectionTime: .atDocumentStart, forMainFrameOnly: false))
     }
 
     @available(iOS 17.0, *)
