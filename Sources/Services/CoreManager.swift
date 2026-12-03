@@ -516,15 +516,4 @@ final class CoreManager: ObservableObject {
         closeService(box)
     }
 
-    func stopAll() {
-        if let box = spaceServer {
-            spaceServer = nil
-            spaceServerOwner = nil
-            closeService(box)
-        }
-        if let box = testServer {
-            testServer = nil
-            closeService(box)
-        }
-    }
 }
