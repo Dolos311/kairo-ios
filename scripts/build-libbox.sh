@@ -60,7 +60,7 @@ go get -tool golang.org/x/mobile/cmd/gobind
 # ACME（对外提供 TLS 服务，我们没有）。只留 uTLS（TLS 指纹，
 # Reality 以后要用）和 Clash API（以后做流量统计）。
 # -ldflags "-s -w"：去掉 Go 的符号表和调试信息，包再小一圈。
-gomobile bind -target=ios/arm64 \
+gomobile bind -target=ios \
   -ldflags "-s -w" \
   -tags 'with_utls,with_clash_api' \
   -o "$OLDPWD/$OUT" ./experimental/libbox
