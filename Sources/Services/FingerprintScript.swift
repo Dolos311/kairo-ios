@@ -97,7 +97,10 @@ enum FingerprintScript {
             if (!desc || typeof desc.get !== "function") { return; }
             var origGet = desc.get;
             var proxied = new Proxy(origGet, {
-              apply: function(target, thisArg, args) { return value; }
+              apply: function(target, thisArg, args) {
+                origGet.apply(thisArg, args);
+                return value;
+              }
             });
             // 定义在传进来的对象自己身上：原型上的属性就改原型，
             // 实例上的属性就遮住原型——两种都对。
@@ -133,7 +136,7 @@ enum FingerprintScript {
           spoofGet(Navigator.prototype, "appVersion", P.appVersion);
           spoofGet(Navigator.prototype, "platform", P.platform);
           spoofGet(Navigator.prototype, "language", P.language);
-          spoofGet(Navigator.prototype, "languages", P.languages);
+          spoofGet(Navigator.prototype, "languages", Object.freeze(P.languages.slice()));
           spoofGet(Navigator.prototype, "hardwareConcurrency", P.hardwareConcurrency);
           spoofGet(Navigator.prototype, "maxTouchPoints", P.maxTouchPoints);
           spoofGet(Navigator.prototype, "vendor", P.vendor);
@@ -213,13 +216,26 @@ enum FingerprintScript {
         try {
           // getTimezoneOffset：JS 的符号和直觉反着（东八区返回 -480）。
           spoofMethod(Date.prototype, "getTimezoneOffset", function(orig, args) {
+            if (!this || isNaN(this.getTime())) { return orig.apply(this, args); }
             return -tzOffsetMinutes(this, P.timeZone);
           });
+          function tzLongName(date) {
+            try {
+              var dtf = new Intl.DateTimeFormat("en-US", { timeZone: P.timeZone, timeZoneName: "long" });
+              var ps = dtf.formatToParts(date);
+              for (var i = 0; i < ps.length; i++) {
+                if (ps[i].type === "timeZoneName") { return ps[i].value; }
+              }
+            } catch (_) {}
+            return "";
+          }
           spoofMethod(Date.prototype, "toString", function(orig, args) {
             try {
+              if (!this || isNaN(this.getTime())) { return orig.apply(this, args); }
               var parts = datePartsInZone(this);
               var hh = parts.hour === "24" ? "00" : parts.hour;
-              return parts.weekday + " " + parts.month + " " + parts.day + " " + parts.year + " " + hh + ":" + parts.minute + ":" + parts.second + " " + gmtString(this);
+              var tzn = tzLongName(this);
+              return parts.weekday + " " + parts.month + " " + parts.day + " " + parts.year + " " + hh + ":" + parts.minute + ":" + parts.second + " " + gmtString(this) + (tzn ? " (" + tzn + ")" : "");
             } catch (e) { return orig.apply(this, args); }
           });
           spoofMethod(Date.prototype, "toLocaleString", function(orig, args) {
@@ -288,6 +304,7 @@ enum FingerprintScript {
                 return instance;
               }
             });
+            try { Object.defineProperty(OrigBlob.prototype, "constructor", { value: window.Blob, configurable: true, writable: true }); } catch (_) {}
             var blobURLMap = new Map();
             var origCreateURL = URL.createObjectURL;
             URL.createObjectURL = new Proxy(origCreateURL, {
@@ -318,6 +335,7 @@ enum FingerprintScript {
                 return Reflect.construct(target, args, newTarget);
               }
             });
+            try { Object.defineProperty(OrigWorker.prototype, "constructor", { value: window.Worker, configurable: true, writable: true }); } catch (_) {}
           }
         } catch (e) {}
         // ---- Intl：默认语言和时区都按固定指纹走 ----
@@ -339,6 +357,7 @@ enum FingerprintScript {
               return Reflect.apply(target, thisArg, [locales2, options2]);
             }
           });
+          try { Object.defineProperty(OrigDTF.prototype, "constructor", { value: Intl.DateTimeFormat, configurable: true, writable: true }); } catch (_) {}
           spoofMethod(OrigDTF.prototype, "resolvedOptions", function(orig, args) {
             try {
               var o = orig.apply(this, args);
@@ -383,7 +402,6 @@ enum FingerprintScript {
         // 把 PublicKeyCredential 删掉，credentials.get/create
         // 一律拒绝。Muse 登录用密码，不用通行密钥，不影响。
         try {
-          try { delete window.PublicKeyCredential; } catch (e) {}
           if (navigator.credentials) {
             if (navigator.credentials.get) {
               spoofMethod(navigator.credentials, "get", function(orig, args) {
@@ -403,11 +421,6 @@ enum FingerprintScript {
         // Muse 登录用不上 window.name，不影响。
         try {
           window.name = "";
-          Object.defineProperty(window, "name", {
-            get: function() { return ""; },
-            set: function(v) {},
-            configurable: true
-          });
         } catch (e) {}
         // ---- Canvas & Audio 确定性微扰（Brave Farbling 模型） ----
         // 同设备不同空间产生稳定且互异的 Canvas / Audio 哈希，同一空间重载保持一致，
@@ -545,12 +558,12 @@ enum FingerprintScript {
         // 在文件选择触发时重绘 JPEG/PNG/WebP 像素，剥离相机型号、拍摄时间与 GPS 坐标。
         try {
           if (typeof document !== "undefined" && typeof DataTransfer === "function" && typeof File === "function") {
-            window.__kairoExifStripper = true;
+            var strippedInputs = typeof WeakSet !== "undefined" ? new WeakSet() : null;
             document.addEventListener("change", function(evt) {
               try {
                 var input = evt && evt.target;
                 if (!input || input.tagName !== "INPUT" || input.type !== "file") { return; }
-                if (input.__kairoStripping) { input.__kairoStripping = false; return; }
+                if (strippedInputs && strippedInputs.has(input)) { strippedInputs.delete(input); return; }
                 var files = input.files;
                 if (!files || files.length === 0) { return; }
                 var hasImage = false;
@@ -604,7 +617,7 @@ enum FingerprintScript {
                     var dt = new DataTransfer();
                     cleaned.forEach(function(f) { dt.items.add(f); });
                     input.files = dt.files;
-                    input.__kairoStripping = true;
+                    if (strippedInputs) { strippedInputs.add(input); }
                     input.dispatchEvent(new Event("change", { bubbles: true }));
                   } catch (_) {}
                 });
