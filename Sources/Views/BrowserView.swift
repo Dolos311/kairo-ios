@@ -109,7 +109,8 @@ struct BrowserView: View {
                 if space.proxy.kind == .local,
                    let subID = UUID(uuidString: space.proxy.subscriptionID ?? ""),
                    let label = space.proxy.nodeLabel,
-                   let node = subscriptionStore.node(subscriptionID: subID, label: label) {
+                   let node = subscriptionStore.node(subscriptionID: subID, label: label),
+                   !CoreManager.shared.isCoreActive(spaceID: space.id, nodeLabel: label) {
                     CrashTrace.log("BrowserView.task startCore")
                     try await CoreManager.shared.startCore(for: space, node: node)
                     CrashTrace.log("BrowserView.task startCore ok")
@@ -182,6 +183,8 @@ enum TrackingParams {
         "fbclid", "gclid", "gbraid", "wbraid", "msclkid", "mc_cid", "mc_eid",
         "_ga", "_gl", "yclid", "dclid", "vero_id", "vero_conv", "igshid",
         "ttclid", "li_fat_id", "srsltid", "gad_source", "utm_id",
+        // aloth/trackless-links & sanitize-it 补充分享追踪参数
+        "si", "share_id", "spm", "spm_id_from", "from", "ref_src", "feature", "u_code", "sourcetype",
     ]
 
     /// 去掉追踪参数后的网址；没东西可去返回 nil（原样放行）。
@@ -245,6 +248,14 @@ struct MuseWebView: UIViewRepresentable {
         // 全屏模式：不额外叠加顶部 contentInset，交由页面自身与系统安全区铺满全屏。
     }
 
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        // 切走或销毁视图时只停止加载并解绑回调，绝不清空 WKWebsiteDataStore（保留登录态静默封存）。
+        uiView.stopLoading()
+        uiView.navigationDelegate = nil
+        uiView.uiDelegate = nil
+        coordinator.detach()
+    }
+
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         /// 支持 OAuth / 第三方登录弹窗（window.open / target="_blank"），在当前空间内加载并受导航守卫约束。
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
@@ -274,8 +285,17 @@ struct MuseWebView: UIViewRepresentable {
         ///    在 Muse 空间里点开 chatgpt.com 这种，直接拦下并提示。
         /// 子资源（图片、脚本、登录跳转）不动，别把正常登录拦了。
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-            guard let url = navigationAction.request.url,
-                  navigationAction.targetFrame?.isMainFrame == true else {
+            guard let url = navigationAction.request.url else {
+                decisionHandler(.allow)
+                return
+            }
+            // trackless-links 思路：拦截网页试图拉起本地第三方 App 的自定义 Scheme，防止跳出独立隔离空间。
+            let scheme = (url.scheme ?? "").lowercased()
+            if !["http", "https", "about", "blob", "data"].contains(scheme) {
+                decisionHandler(.cancel)
+                return
+            }
+            guard navigationAction.targetFrame?.isMainFrame == true else {
                 decisionHandler(.allow)
                 return
             }
@@ -310,6 +330,11 @@ struct MuseWebView: UIViewRepresentable {
                     self?.state.isLoading = webView.estimatedProgress < 1
                 }
             }
+        }
+
+        func detach() {
+            progressObservation?.invalidate()
+            progressObservation = nil
         }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
