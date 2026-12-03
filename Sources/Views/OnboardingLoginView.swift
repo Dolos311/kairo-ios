@@ -281,6 +281,11 @@ struct OnboardingLoginView: View {
                 return
             }
             await ContentBlocker.prepare()
+            guard SingBoxConfig.blockedSuffixes.isEmpty && ContentBlocker.cachedRuleList == nil else {
+                CoreManager.shared.stopCore(for: draftSpace)
+                stage = .failed("检测到残留的规则拦截列表，已中止加载以防登录异常。")
+                return
+            }
             let dataStore = WKWebsiteDataStore(forIdentifier: draftSpace.dataStoreID)
             try await ProxyManager.apply(space: draftSpace, to: dataStore)
             stage = .reportReady
