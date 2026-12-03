@@ -10,6 +10,16 @@ import WebKit
 /// 界面语言和浏览器语言是两回事：
 /// App 界面是中文；浏览器里（指纹、时区、语言）是英文 en-US，
 /// 这是指纹一致性需要的，改成中文反而会让账号被关联。
+struct SpaceReadyStages: Equatable {
+    var coreReady: Bool = false
+    var localProxyReady: Bool = false
+    var exitVerified: Bool = false
+    var pageReady: Bool = false
+    var chatTransportReady: Bool = false
+
+    var canMountWebView: Bool { coreReady && localProxyReady && exitVerified }
+}
+
 @MainActor
 final class BrowserState: ObservableObject {
     weak var webView: WKWebView?
@@ -22,6 +32,22 @@ final class BrowserState: ObservableObject {
     /// 这里就是 "ChatGPT"），界面弹提示用。
     @Published var blockedAI: String?
     @Published var sessionIssue: String?
+    @Published var readyStages = SpaceReadyStages()
+    @Published private(set) var switchGeneration: UInt64 = 0
+
+    func prepareForSpaceSwitch(homepageURL: String) {
+        switchGeneration &+= 1
+        webView?.stopLoading()
+        webView = nil
+        progress = 0
+        isLoading = false
+        sessionIssue = nil
+        blockedAI = nil
+        readyStages = SpaceReadyStages()
+        canGoBack = false
+        canGoForward = false
+        urlString = homepageURL
+    }
 
     func goBack() { webView?.goBack() }
     func goForward() { webView?.goForward() }
@@ -47,9 +73,9 @@ struct BrowserView: View {
     @EnvironmentObject private var store: SpaceStore
     @EnvironmentObject private var speedTestStore: SpeedTestStore
     @Environment(\.scenePhase) private var scenePhase
-    @State private var proxyReady = false
     @State private var loadError: String?
     @State private var driftedIP: (oldIP: String, newIP: String)?
+    @State private var statusText: String = "正在准备安全网络…" 
 
     var body: some View {
         ZStack {
@@ -80,7 +106,7 @@ struct BrowserView: View {
                     Button("继续并使用新 IP") {
                         store.updatePinnedExitIP(drift.newIP, countryCode: nil, for: space.id)
                         driftedIP = nil
-                        proxyReady = true
+                        browserState.readyStages.exitVerified = true
                     }
                     .buttonStyle(.glassProminent)
                     Button("去设置更换节点") { onSettings() }
@@ -89,12 +115,12 @@ struct BrowserView: View {
                 .padding(24)
                 .liquidGlassBar()
                 .padding(.horizontal, 20)
-            } else if proxyReady {
+            } else if browserState.readyStages.canMountWebView {
                 MuseWebView(space: space, state: browserState)
                     .id(proxySignature)
                     .ignoresSafeArea(edges: .bottom)
             } else {
-                ProgressView("正在接通这个空间的代理…")
+                ProgressView(statusText)
             }
 
 
@@ -103,108 +129,159 @@ struct BrowserView: View {
         // 之前 .task 没有 id，换空间 / 开关代理时不重新跑，代理配不上——
         // 这是个真 bug，这次一起修了。
         .task(id: proxySignature) {
-            proxyReady = false
+            let expectedSpaceID = space.id
+            let expectedGen = browserState.switchGeneration
+            browserState.readyStages = SpaceReadyStages()
             loadError = nil
             driftedIP = nil
+            statusText = "正在启动本地安全代理…"
             CrashTrace.log("BrowserView.task start id=\(space.id.uuidString)")
             do {
-                let alreadyVerifiedFromOnboarding: Bool = {
-                    guard space.proxyEnabled,
-                          space.pinnedExitIP != nil,
-                          space.pinnedExitCountry != nil else { return false }
-                    let ds = WKWebsiteDataStore(forIdentifier: space.dataStoreID)
-                    guard !ds.proxyConfigurations.isEmpty else { return false }
-                    if space.proxy.kind == .local {
-                        return CoreManager.shared.isCoreActive(spaceID: space.id, nodeLabel: space.proxy.nodeLabel)
-                    }
-                    return true
+                guard space.proxyEnabled, space.proxy.kind != .none else {
+                    throw ProxyManager.ProxyError.noProxyConfigured
+                }
+                let currentNode: ProxyNode? = {
+                    guard space.proxy.kind == .local,
+                          let subID = UUID(uuidString: space.proxy.subscriptionID ?? ""),
+                          let label = space.proxy.nodeLabel else { return nil }
+                    return subscriptionStore.node(subscriptionID: subID, label: label)
                 }()
 
-                if alreadyVerifiedFromOnboarding {
-                    await ContentBlocker.prepare()
-                } else {
-                    if space.proxy.kind == .local,
-                       let subID = UUID(uuidString: space.proxy.subscriptionID ?? ""),
-                       let label = space.proxy.nodeLabel,
-                       let node = subscriptionStore.node(subscriptionID: subID, label: label),
-                       !CoreManager.shared.isCoreActive(spaceID: space.id, nodeLabel: label) {
+                // 阶段 1：coreReady
+                if space.proxy.kind == .local {
+                    guard let node = currentNode else {
+                        throw ProxyManager.ProxyError.proxyUnreachable("未找到绑定节点配置")
+                    }
+                    if !CoreManager.shared.isCoreActive(spaceID: space.id, nodeLabel: node.label) {
                         CrashTrace.log("BrowserView.task startCore")
                         try await CoreManager.shared.startCore(for: space, node: node)
                         CrashTrace.log("BrowserView.task startCore ok")
                     }
-                    let currentNode: ProxyNode? = {
-                        guard space.proxy.kind == .local,
-                              let subID = UUID(uuidString: space.proxy.subscriptionID ?? ""),
-                              let label = space.proxy.nodeLabel else { return nil }
-                        return subscriptionStore.node(subscriptionID: subID, label: label)
-                    }()
-                    let canFastResume = space.proxyEnabled
-                        && space.pinnedExitIP != nil
-                        && space.pinnedExitCountry != nil
-                        && space.fingerprint.isCoherent(with: space.pinnedExitCountry)
-                        && (currentNode.map { CoreManager.shared.isNodeVerifiedInSession($0) } ?? false)
-
-                    if canFastResume {
-                        await ContentBlocker.prepare()
-                        let dataStore = WKWebsiteDataStore(forIdentifier: space.dataStoreID)
-                        if let configs = try? ProxyManager.proxyConfigurations(for: space.proxy) {
-                            dataStore.proxyConfigurations = configs
-                        }
-                        proxyReady = true
-                        Task {
-                            let quick = await ProxyManager.quickExitIPCheck(proxy: space.proxy)
-                            if let cc = quick.countryCode {
-                                if let reason = AIRegionPolicy.blockedReason(for: cc) {
-                                    CoreManager.shared.stopCore(for: space)
-                                    proxyReady = false
-                                    loadError = "\(reason) 已断开连接，不会直连。"
-                                    return
-                                }
-                                if !space.fingerprint.isCoherent(with: cc) {
-                                    CoreManager.shared.stopCore(for: space)
-                                    proxyReady = false
-                                    loadError = "实际出口地区（\(cc)）与指纹时区不一致，已断开连接。"
-                                    return
-                                }
-                            }
-                            if let newIP = quick.ip, let oldIP = space.pinnedExitIP, !oldIP.isEmpty, newIP != oldIP {
-                                proxyReady = false
-                                driftedIP = (oldIP: oldIP, newIP: newIP)
-                            }
-                        }
-                        return
-                    }
-
-                    CrashTrace.log("BrowserView.task IPPurityCheck")
-                    let purity = await ProxyManager.checkIPPurity(proxy: space.proxy)
-                    guard purity.isAllowed else {
-                        CoreManager.shared.stopCore(for: space)
-                        throw ProxyManager.ProxyError.unsupportedRegion(purity.blockedReason ?? "出口 IP 未通过安全校验，已断开")
-                    }
-                    if let cc = purity.countryCode, !space.fingerprint.isCoherent(with: cc) {
-                        CoreManager.shared.stopCore(for: space)
-                        throw ProxyManager.ProxyError.coherenceFailed
-                    }
-                    await ContentBlocker.prepare()
-                    let dataStore = WKWebsiteDataStore(forIdentifier: space.dataStoreID)
-                    CrashTrace.log("BrowserView.task ProxyManager.apply")
-                    try await ProxyManager.apply(space: space, to: dataStore)
-                    if let currentNode {
-                        CoreManager.shared.markNodeVerified(currentNode)
-                    }
-                    if let currentIP = purity.exitIP {
-                        if let oldIP = space.pinnedExitIP, !oldIP.isEmpty, oldIP != currentIP {
-                            driftedIP = (oldIP: oldIP, newIP: currentIP)
-                            return
-                        } else {
-                            store.updatePinnedExitIP(currentIP, countryCode: purity.countryCode, for: space.id)
-                        }
+                    let portAlive = await SpeedTester.tcpLatency(host: "127.0.0.1", port: CoreManager.spacePort, timeout: 0.4) != nil
+                    guard portAlive else {
+                        throw ProxyManager.ProxyError.proxyUnreachable("本地内核端口未响应")
                     }
                 }
-                CrashTrace.log("BrowserView.task proxyReady=true")
-                proxyReady = true
+                guard !Task.isCancelled, store.activeSpaceID == expectedSpaceID, browserState.switchGeneration == expectedGen else { return }
+                browserState.readyStages.coreReady = true
+
+                // 阶段 2：localProxyReady（绑定数据仓库代理配置）
+                statusText = "正在绑定数据仓库代理…"
+                await ContentBlocker.prepare()
+                let dataStore = WKWebsiteDataStore(forIdentifier: space.dataStoreID)
+                let configs = try ProxyManager.proxyConfigurations(for: space.proxy)
+                dataStore.proxyConfigurations = configs
+                guard !dataStore.proxyConfigurations.isEmpty else {
+                    throw ProxyManager.ProxyError.proxyUnreachable("数据仓库代理绑定为空")
+                }
+                browserState.readyStages.localProxyReady = true
+
+                // 阶段 3：exitVerified（优先使用带有效期+网络监听的验证缓存，避免重复耗时全量测速）
+                let alreadyVerifiedFromOnboarding = (space.pinnedExitIP != nil && space.pinnedExitCountry != nil)
+                    && (currentNode.map { CoreManager.shared.isNodeVerifiedInSession($0, expectedExitIP: space.pinnedExitIP) } ?? false)
+                    && space.fingerprint.isCoherent(with: space.pinnedExitCountry)
+
+                if alreadyVerifiedFromOnboarding {
+                    SwitchDiagnostics.shared.markProxyApplied(
+                        spaceID: space.id,
+                        dataStoreID: space.dataStoreID,
+                        healthPassed: true,
+                        summary: "fast-resume ttl-cache"
+                    )
+                    guard !Task.isCancelled, store.activeSpaceID == expectedSpaceID, browserState.switchGeneration == expectedGen else { return }
+                    browserState.readyStages.exitVerified = true
+
+                    // 后台轻校验出口 IP 是否漂移或落入限制区；一旦失败立即断网并失效缓存。
+                    Task {
+                        let quick = await ProxyManager.quickExitIPCheck(proxy: space.proxy)
+                        guard !Task.isCancelled, store.activeSpaceID == expectedSpaceID, browserState.switchGeneration == expectedGen else { return }
+                        if quick.ip == nil && quick.countryCode == nil {
+                            if let currentNode { CoreManager.shared.invalidateNodeVerification(for: currentNode) }
+                            CoreManager.shared.stopCore(for: space)
+                            dataStore.proxyConfigurations = []
+                            browserState.readyStages = SpaceReadyStages()
+                            SwitchDiagnostics.shared.recordError(spaceID: space.id, category: "fast_resume_probe_failed", summary: "quickExitIPCheck failed")
+                            loadError = "代理快速恢复校验失败，已自动断开连接（绝不直连）。"
+                            return
+                        }
+                        if let cc = quick.countryCode {
+                            if let reason = AIRegionPolicy.blockedReason(for: cc) {
+                                if let currentNode { CoreManager.shared.invalidateNodeVerification(for: currentNode) }
+                                CoreManager.shared.stopCore(for: space)
+                                dataStore.proxyConfigurations = []
+                                browserState.readyStages = SpaceReadyStages()
+                                SwitchDiagnostics.shared.recordError(spaceID: space.id, category: "region_blocked", summary: reason)
+                                loadError = "\(reason) 已断开连接，不会直连。"
+                                return
+                            }
+                            if !space.fingerprint.isCoherent(with: cc) {
+                                if let currentNode { CoreManager.shared.invalidateNodeVerification(for: currentNode) }
+                                CoreManager.shared.stopCore(for: space)
+                                dataStore.proxyConfigurations = []
+                                browserState.readyStages = SpaceReadyStages()
+                                SwitchDiagnostics.shared.recordError(spaceID: space.id, category: "coherence_failed", summary: "cc=\(cc)")
+                                loadError = "实际出口地区（\(cc)）与指纹时区不一致，已断开连接。"
+                                return
+                            }
+                        }
+                        if let newIP = quick.ip, let oldIP = space.pinnedExitIP, !oldIP.isEmpty, newIP != oldIP {
+                            if let currentNode { CoreManager.shared.invalidateNodeVerification(for: currentNode) }
+                            browserState.readyStages.exitVerified = false
+                            driftedIP = (oldIP: oldIP, newIP: newIP)
+                        }
+                    }
+                    return
+                }
+
+                statusText = "正在校验出口 IP 与地区一致性…"
+                CrashTrace.log("BrowserView.task IPPurityCheck")
+                let purity = await ProxyManager.checkIPPurity(proxy: space.proxy)
+                guard purity.isAllowed else {
+                    CoreManager.shared.stopCore(for: space)
+                    dataStore.proxyConfigurations = []
+                    throw ProxyManager.ProxyError.unsupportedRegion(purity.blockedReason ?? "出口 IP 未通过安全校验，已断开")
+                }
+                if let cc = purity.countryCode, !space.fingerprint.isCoherent(with: cc) {
+                    CoreManager.shared.stopCore(for: space)
+                    dataStore.proxyConfigurations = []
+                    throw ProxyManager.ProxyError.coherenceFailed
+                }
+                CrashTrace.log("BrowserView.task ProxyManager.apply")
+                try await ProxyManager.apply(space: space, to: dataStore)
+                SwitchDiagnostics.shared.markProxyApplied(
+                    spaceID: space.id,
+                    dataStoreID: space.dataStoreID,
+                    healthPassed: true,
+                    summary: purity.summaryText
+                )
+                if let currentNode {
+                    CoreManager.shared.markNodeVerified(currentNode, exitIP: purity.exitIP, countryCode: purity.countryCode)
+                }
+                if let currentIP = purity.exitIP {
+                    if let oldIP = space.pinnedExitIP, !oldIP.isEmpty, oldIP != currentIP {
+                        driftedIP = (oldIP: oldIP, newIP: currentIP)
+                        return
+                    } else {
+                        store.updatePinnedExitIP(currentIP, countryCode: purity.countryCode, for: space.id)
+                    }
+                }
+                guard !Task.isCancelled,
+                      store.activeSpaceID == expectedSpaceID,
+                      browserState.switchGeneration == expectedGen else { return }
+                CrashTrace.log("BrowserView.task exitVerified=true")
+                browserState.readyStages.exitVerified = true
 
             } catch {
+                guard !Task.isCancelled,
+                      store.activeSpaceID == expectedSpaceID,
+                      browserState.switchGeneration == expectedGen else { return }
+                let nsErr = error as NSError
+                SwitchDiagnostics.shared.recordError(
+                    spaceID: space.id,
+                    category: "proxy_setup",
+                    code: nsErr.code,
+                    summary: error.localizedDescription
+                )
                 // 失败要写原因：内核哪一步失败、节点为什么不通，
                 // 都在 error 里，别只写一句“代理没准备好”。
                 let vpnHint = ProxyManager.activeSystemVPNInterfaces().isEmpty
@@ -236,9 +313,7 @@ struct BrowserView: View {
 
     /// 代理签名：空间、开关、节点、首页、端口任一变了，都要重新配代理、重建 WebView。
     private var proxySignature: String {
-        // localPort 也要进签名：端口变了（比如编辑保存算错了端口）也要重跑 .task，
-        // 不然错位的端口一直留着，浏览器一直黑屏，还没法自愈（v0.3.12）。
-        "\(space.id.uuidString)|\(space.proxyEnabled)|\(space.proxy.kind)|\(space.proxy.nodeLabel ?? "")|\(space.proxy.localPort ?? -1)|\(space.homepageURL)"
+        "\(space.id.uuidString)|\(space.proxyEnabled)|\(space.proxy.kind)|\(space.proxy.nodeLabel ?? "")|\(space.proxy.localPort ?? -1)|\(space.homepageURL)|\(space.lockdownMode)|\(space.canvasFarbling)"
     }
 }
 
@@ -310,14 +385,19 @@ struct MuseWebView: UIViewRepresentable {
             }
             webView.navigationDelegate = context.coordinator
             webView.uiDelegate = context.coordinator
+            webView.configuration.userContentController.removeScriptMessageHandler(forName: "kairoDiag")
+            webView.configuration.userContentController.add(context.coordinator, name: "kairoDiag")
             context.coordinator.attach(to: webView)
             // BrowserState 是 @MainActor，makeUIView 不是，用 Task 包一下。
             CrashTrace.log("BrowserView.makeUIView load \(space.ai.rawValue)")
             state.webView = webView
+            SwitchDiagnostics.shared.markWebViewCreated(spaceID: space.id, dataStoreID: space.dataStoreID)
             // 新 WebView 从这个空间自己的 AI 首页打开（Muse 就是 muse.ai，
             // ChatGPT 就是 chatgpt.com，自定义就是用户填的网址）。
-            var initialReq = URLRequest(url: URL(string: space.homepageURL) ?? URL(string: "https://muse.ai/")!)
+            let initialURL = URL(string: space.homepageURL) ?? URL(string: "https://muse.ai/")!
+            var initialReq = URLRequest(url: initialURL)
             initialReq.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
+            SwitchDiagnostics.shared.markFirstRequest(spaceID: space.id, sanitizedURL: initialURL.absoluteString)
             webView.load(initialReq)
             return webView
         } else {
@@ -330,14 +410,17 @@ struct MuseWebView: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
-        // 切走或销毁视图时只停止加载并解绑回调，绝不清空 WKWebsiteDataStore（保留登录态静默封存）。
+        // 切走或销毁视图时停止加载、注销脚本消息桥并解绑代理，绝不清空 WKWebsiteDataStore（保留登录态静默封存）。
+        SwitchDiagnostics.shared.markOldWebViewStopped(spaceID: coordinator.space.id)
         uiView.stopLoading()
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "kairoDiag")
         uiView.navigationDelegate = nil
         uiView.uiDelegate = nil
         coordinator.detach()
+        SwitchDiagnostics.shared.markOldWebViewDismantled(spaceID: coordinator.space.id)
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
         /// 支持 OAuth / 第三方登录弹窗（window.open / target="_blank"），在当前空间内加载并受导航守卫约束。
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
             if navigationAction.targetFrame == nil, let url = navigationAction.request.url {
@@ -350,7 +433,8 @@ struct MuseWebView: UIViewRepresentable {
             return nil
         }
         private let state: BrowserState
-        private let space: Space
+        let space: Space
+        private weak var attachedWebView: WKWebView?
         private var progressObservation: NSKeyValueObservation?
         private var lastAlignedURL: URL?
         private var upgradedHTTPAttempts: Set<URL> = []
@@ -437,10 +521,12 @@ struct MuseWebView: UIViewRepresentable {
         }
 
         func attach(to webView: WKWebView) {
+            attachedWebView = webView
             progressObservation = webView.observe(\.estimatedProgress, options: [.new]) { [weak self] webView, _ in
                 Task { @MainActor in
-                    self?.state.progress = webView.estimatedProgress
-                    self?.state.isLoading = webView.estimatedProgress < 1
+                    guard let self, self.attachedWebView === webView else { return }
+                    self.state.progress = webView.estimatedProgress
+                    self.state.isLoading = webView.estimatedProgress < 1
                 }
             }
         }
@@ -448,6 +534,38 @@ struct MuseWebView: UIViewRepresentable {
         func detach() {
             progressObservation?.invalidate()
             progressObservation = nil
+            if let wv = attachedWebView, state.webView === wv {
+                Task { @MainActor [state, weak wv] in
+                    if state.webView === wv {
+                        state.webView = nil
+                    }
+                }
+            }
+            attachedWebView = nil
+        }
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.name == "kairoDiag",
+                  let dict = message.body as? [String: Any] else { return }
+            let transport = dict["transport"] as? String ?? "unknown"
+            let phase = dict["phase"] as? String ?? "unknown"
+            let durationMs = dict["durationMs"] as? Int ?? 0
+            let statusCode = dict["statusCode"] as? Int ?? 0
+            let ok = dict["ok"] as? Bool ?? false
+            let spaceID = space.id
+            Task { @MainActor in
+                if ok && (phase == "fetch_headers" || phase == "sse_first_chunk" || phase == "sse_end" || phase == "ws_open" || phase == "xhr_end") {
+                    state.readyStages.chatTransportReady = true
+                }
+                SwitchDiagnostics.shared.recordChatTransportMetadata(
+                    spaceID: spaceID,
+                    transport: transport,
+                    phase: phase,
+                    durationMs: durationMs,
+                    statusCode: statusCode,
+                    ok: ok
+                )
+            }
         }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
@@ -455,12 +573,15 @@ struct MuseWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            let finishedURL = webView.url?.absoluteString ?? ""
             Task { @MainActor in
                 state.isLoading = false
                 state.progress = 1
+                state.readyStages.pageReady = true
                 if let url = webView.url { state.urlString = url.absoluteString }
                 state.canGoBack = webView.canGoBack
                 state.canGoForward = webView.canGoForward
+                SwitchDiagnostics.shared.markPageLoadFinished(spaceID: space.id, sanitizedURL: finishedURL)
             }
         }
 
@@ -550,6 +671,7 @@ struct MuseWebView: UIViewRepresentable {
             Task { @MainActor in
                 state.isLoading = false
                 state.sessionIssue = "页面加载失败：\(error.localizedDescription)"
+                SwitchDiagnostics.shared.recordError(spaceID: space.id, category: "provisional_nav", code: nsErr.code, summary: error.localizedDescription)
             }
         }
 
@@ -559,6 +681,7 @@ struct MuseWebView: UIViewRepresentable {
             Task { @MainActor in
                 state.isLoading = false
                 state.sessionIssue = "页面加载中断：\(error.localizedDescription)"
+                SwitchDiagnostics.shared.recordError(spaceID: space.id, category: "navigation_fail", code: nsErr.code, summary: error.localizedDescription)
             }
         }
     }
