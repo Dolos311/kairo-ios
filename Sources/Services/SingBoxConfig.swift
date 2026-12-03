@@ -184,7 +184,9 @@ enum SingBoxConfig {
             ],
             "inbounds": [
                 ["type": "mixed", "tag": "mixed-in",
-                 "listen": "127.0.0.1", "listen_port": localPort],
+                 "listen": "127.0.0.1", "listen_port": localPort,
+                 "tcp_keep_alive": "30s",
+                 "tcp_keep_alive_interval": "15s"],
             ],
             "outbounds": [
                 outbound,
@@ -244,6 +246,15 @@ enum SingBoxConfig {
     // MARK: - 出站
 
     private static func outboundObject(for node: ProxyNode) throws -> [String: Any] {
+        var outbound = try buildRawOutbound(for: node)
+        // Dial Keep-Alive（sing-box 1.13+）：防止长时间不发消息时 NAT / 运营商掐断空闲 TCP 连接。
+        outbound["tcp_keep_alive"] = "30s"
+        outbound["tcp_keep_alive_interval"] = "15s"
+        outbound["disable_tcp_keep_alive"] = false
+        return outbound
+    }
+
+    private static func buildRawOutbound(for node: ProxyNode) throws -> [String: Any] {
         switch node.proto {
         case "vmess":
             guard let uuid = node.uuid, !uuid.isEmpty else {
