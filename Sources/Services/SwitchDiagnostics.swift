@@ -1,15 +1,48 @@
 import Foundation
 import WebKit
 
-/// 隐私安全的空间切换与网络请求生命周期诊断系统（v0.7.1）。
+/// 隐私安全的空间切换与网络请求生命周期诊断系统（v0.7.3）。
 ///
 /// 严格脱敏边界：
-/// - 绝不读取或记录请求体、响应体、Cookie、Authorization、API Key、Token、用户输入聊天内容、登录表单、完整请求头或 URL Query 参数；
-/// - URL 一律裁剪为 `scheme://host/path`（最多保留 80 字符）；
-/// - 诚实区分「响应头到达耗时」「SSE 首块到达耗时」与「SSE 流完整结束耗时」，绝不将响应头耗时冒充完整生成耗时。
+/// - 绝不读取或记录请求体、响应体、Cookie、Authorization、API Key、Token、用户输入聊天内容、登录表单、完整请求头或 URL Query/Fragment 参数；
+/// - 日志与导出报告均执行深度脱敏：剥离嵌入文本中的 URL Query/Fragment 与 user:pass@、脱敏 Bearer / sk- / AIza / ghp_ / xox* / token= / password= / cookie= / auth=；
+/// - 严格分离 Fetch / SSE / XHR / WebSocket 四类通道指标，准确区分 WS 握手耗时与建连后生命周期持续时间。
 @MainActor
 final class SwitchDiagnostics: ObservableObject {
     static let shared = SwitchDiagnostics()
+
+    struct FetchMetrics: Codable, Equatable {
+        var headersDurationMs: Int?
+        var totalDurationMs: Int?
+        var statusCode: Int?
+        var lastPhase: String?
+    }
+
+    struct SSEMetrics: Codable, Equatable {
+        var headersDurationMs: Int?
+        var firstChunkMs: Int?
+        var totalDurationMs: Int?
+        var statusCode: Int?
+        var lastPhase: String?
+    }
+
+    struct XHRMetrics: Codable, Equatable {
+        var headersDurationMs: Int?
+        var totalDurationMs: Int?
+        var statusCode: Int?
+        var lastPhase: String?
+    }
+
+    struct WebSocketMetrics: Codable, Equatable {
+        /// WebSocket 建连握手耗时（tOpen - t0，或未建连即失败时的握手失败耗时）。
+        var connectDurationMs: Int?
+        /// WebSocket 建连成功后的活跃连接持续时间（Date.now() - tOpen；未建连成功则为 0）。
+        var connectionDurationMs: Int?
+        /// WebSocket close frame 状态码（如 1000 / 1006），非 HTTP 状态码。
+        var closeCode: Int?
+        var wasClean: Bool?
+        var lastPhase: String?
+    }
 
     struct SwitchRecord: Identifiable, Codable {
         let id: UUID
@@ -33,13 +66,13 @@ final class SwitchDiagnostics: ObservableObject {
         var firstRequestAt: Date?
         var pageLoadFinishedAt: Date?
 
-        // P1: 分阶段诚实记录聊天/长连接元数据
+        // P1: Fetch / SSE / XHR / WebSocket 四通道完全独立指标
         var firstChatRequestAt: Date?
         var firstChatTransport: String?
-        var firstChatHeadersDurationMs: Int?
-        var firstSSEFirstChunkMs: Int?
-        var firstSSETotalDurationMs: Int?
-        var firstChatStatusCode: Int?
+        var fetchMetrics: FetchMetrics?
+        var sseMetrics: SSEMetrics?
+        var xhrMetrics: XHRMetrics?
+        var webSocketMetrics: WebSocketMetrics?
         var lastChatPhase: String?
 
         var errorCategory: String?
@@ -125,7 +158,7 @@ final class SwitchDiagnostics: ObservableObject {
             rec.proxyAppliedAt = Date()
             rec.dataStoreID = dataStoreID
             rec.healthCheckPassed = healthPassed
-            rec.healthCheckSummary = sanitize(summary)
+            rec.healthCheckSummary = Self.sanitize(summary)
         }
         logEvent(spaceID: spaceID, stage: "proxy_applied",
                  detail: "ds=\(dataStoreID.uuidString.prefix(8)) health=\(healthPassed)")
@@ -140,17 +173,19 @@ final class SwitchDiagnostics: ObservableObject {
     }
 
     func markFirstRequest(spaceID: UUID, sanitizedURL: String) {
+        let clean = Self.sanitizeURL(sanitizedURL)
         updateActive(for: spaceID) { rec in
             if rec.firstRequestAt == nil { rec.firstRequestAt = Date() }
         }
-        logEvent(spaceID: spaceID, stage: "first_request", detail: sanitizeURL(sanitizedURL))
+        logEvent(spaceID: spaceID, stage: "first_request", detail: clean)
     }
 
     func markPageLoadFinished(spaceID: UUID, sanitizedURL: String) {
+        let clean = Self.sanitizeURL(sanitizedURL)
         updateActive(for: spaceID) { rec in
             if rec.pageLoadFinishedAt == nil { rec.pageLoadFinishedAt = Date() }
         }
-        logEvent(spaceID: spaceID, stage: "page_loaded", detail: sanitizeURL(sanitizedURL))
+        logEvent(spaceID: spaceID, stage: "page_loaded", detail: clean)
     }
 
     func recordChatTransportMetadata(
@@ -161,8 +196,8 @@ final class SwitchDiagnostics: ObservableObject {
         statusCode: Int,
         ok: Bool
     ) {
-        let cleanTransport = sanitize(transport)
-        let cleanPhase = sanitize(phase)
+        let cleanTransport = Self.sanitize(transport)
+        let cleanPhase = Self.sanitize(phase)
         let ms = max(0, durationMs)
         updateActive(for: spaceID) { rec in
             rec.lastChatPhase = cleanPhase
@@ -170,39 +205,101 @@ final class SwitchDiagnostics: ObservableObject {
                 rec.firstChatRequestAt = Date()
                 rec.firstChatTransport = cleanTransport
             }
-            if statusCode > 0 && rec.firstChatStatusCode == nil {
-                rec.firstChatStatusCode = statusCode
-            }
-            switch cleanPhase {
-            case "fetch_headers", "xhr_headers", "ws_open":
-                if rec.firstChatHeadersDurationMs == nil { rec.firstChatHeadersDurationMs = ms }
-            case "sse_first_chunk":
-                if rec.firstSSEFirstChunkMs == nil { rec.firstSSEFirstChunkMs = ms }
-            case "sse_end", "xhr_end":
-                if rec.firstSSETotalDurationMs == nil { rec.firstSSETotalDurationMs = ms }
+            switch cleanTransport {
+            case "fetch":
+                var m = rec.fetchMetrics ?? FetchMetrics()
+                m.lastPhase = cleanPhase
+                if statusCode > 0 && m.statusCode == nil { m.statusCode = statusCode }
+                switch cleanPhase {
+                case "fetch_headers":
+                    if m.headersDurationMs == nil { m.headersDurationMs = ms }
+                case "fetch_end", "fetch_cancel", "fetch_error":
+                    if m.totalDurationMs == nil { m.totalDurationMs = ms }
+                default:
+                    break
+                }
+                rec.fetchMetrics = m
+
+            case "sse":
+                var m = rec.sseMetrics ?? SSEMetrics()
+                m.lastPhase = cleanPhase
+                if statusCode > 0 && m.statusCode == nil { m.statusCode = statusCode }
+                switch cleanPhase {
+                case "sse_headers", "fetch_headers":
+                    if m.headersDurationMs == nil { m.headersDurationMs = ms }
+                case "sse_first_chunk":
+                    if m.firstChunkMs == nil { m.firstChunkMs = ms }
+                case "sse_end", "sse_cancel", "sse_error":
+                    if m.totalDurationMs == nil { m.totalDurationMs = ms }
+                default:
+                    break
+                }
+                rec.sseMetrics = m
+
+            case "xhr":
+                var m = rec.xhrMetrics ?? XHRMetrics()
+                m.lastPhase = cleanPhase
+                if statusCode > 0 && m.statusCode == nil { m.statusCode = statusCode }
+                switch cleanPhase {
+                case "xhr_headers":
+                    if m.headersDurationMs == nil { m.headersDurationMs = ms }
+                case "xhr_end", "xhr_cancel", "xhr_error":
+                    if m.totalDurationMs == nil { m.totalDurationMs = ms }
+                default:
+                    break
+                }
+                rec.xhrMetrics = m
+
+            case "websocket":
+                var m = rec.webSocketMetrics ?? WebSocketMetrics()
+                m.lastPhase = cleanPhase
+                switch cleanPhase {
+                case "ws_open":
+                    if m.connectDurationMs == nil { m.connectDurationMs = ms }
+                case "ws_close":
+                    // ws_close 的 durationMs 为建连成功后的活跃连接时长 (tClose - tOpen)
+                    m.connectionDurationMs = ms
+                    if statusCode > 0 { m.closeCode = statusCode }
+                    m.wasClean = ok
+                case "ws_error":
+                    if m.connectDurationMs == nil {
+                        m.connectDurationMs = ms
+                        m.connectionDurationMs = 0
+                    } else {
+                        m.connectionDurationMs = ms
+                    }
+                    m.wasClean = false
+                default:
+                    break
+                }
+                rec.webSocketMetrics = m
+
             default:
                 break
             }
         }
+        let codeLabel = cleanTransport == "websocket" ? "wsCode" : "status"
         logEvent(
             spaceID: spaceID,
             stage: "chat_\(cleanPhase)",
-            detail: "transport=\(cleanTransport) status=\(statusCode) ok=\(ok) ms=\(ms)"
+            detail: "transport=\(cleanTransport) \(codeLabel)=\(statusCode) ok=\(ok) ms=\(ms)"
         )
     }
 
     func recordError(spaceID: UUID?, category: String, code: Int? = nil, summary: String) {
+        let cleanCategory = Self.sanitize(category)
+        let cleanSummary = Self.sanitize(summary)
         if let spaceID {
             updateActive(for: spaceID) { rec in
-                rec.errorCategory = sanitize(category)
+                rec.errorCategory = cleanCategory
                 rec.errorCode = code
-                rec.errorSummary = sanitize(summary)
+                rec.errorSummary = cleanSummary
             }
         }
         logEvent(
             spaceID: spaceID,
             stage: "error",
-            detail: "cat=\(sanitize(category)) code=\(code.map(String.init) ?? "-") msg=\(sanitize(summary))"
+            detail: "cat=\(cleanCategory) code=\(code.map(String.init) ?? "-") msg=\(cleanSummary)"
         )
     }
 
@@ -211,8 +308,8 @@ final class SwitchDiagnostics: ObservableObject {
             id: UUID(),
             timestamp: Date(),
             spaceID: spaceID,
-            stage: sanitize(stage),
-            detail: sanitize(detail)
+            stage: Self.sanitize(stage),
+            detail: Self.sanitize(detail)
         ))
         if events.count > maxEvents {
             events.removeFirst(events.count - maxEvents)
@@ -225,7 +322,7 @@ final class SwitchDiagnostics: ObservableObject {
         activeSwitchID = nil
     }
 
-    /// 导出完全脱敏的结构化诊断报告（不含任何 Cookie/Token/聊天文本/URL Query）。
+    /// 导出完全脱敏的结构化诊断报告（不含任何 Cookie/Token/API Key/聊天文本/URL Query）。
     func exportSanitizedReport() -> String {
         let fmt = ISO8601DateFormatter()
         var lines: [String] = ["# Kairo 空间切换与网络诊断报告（已脱敏）", "生成时间：\(fmt.string(from: Date()))", ""]
@@ -234,18 +331,33 @@ final class SwitchDiagnostics: ObservableObject {
             let fromStr = rec.fromSpaceID.map { String($0.uuidString.prefix(8)) } ?? "none"
             let toStr = String(rec.toSpaceID.uuidString.prefix(8))
             let totalMs = rec.pageLoadFinishedAt.map { Int($0.timeIntervalSince(rec.switchStartedAt) * 1000) }
-            lines.append("- [\(fmt.string(from: rec.switchStartedAt))] \(fromStr) -> \(toStr) | coreReused=\(rec.coreReused) state=\(rec.coreStateAtSwitch ?? "-") port=\(rec.coreListeningPort.map(String.init) ?? "-") reachable=\(rec.localPortReachable.map(String.init) ?? "-") health=\(rec.healthCheckPassed.map(String.init) ?? "-") pageMs=\(totalMs.map(String.init) ?? "-") transport=\(rec.firstChatTransport ?? "-") headersMs=\(rec.firstChatHeadersDurationMs.map(String.init) ?? "-") sseFirstMs=\(rec.firstSSEFirstChunkMs.map(String.init) ?? "-") sseTotalMs=\(rec.firstSSETotalDurationMs.map(String.init) ?? "-") phase=\(rec.lastChatPhase ?? "-") err=\(rec.errorCategory ?? "none")")
+            var channelParts: [String] = []
+            if let fetch = rec.fetchMetrics {
+                channelParts.append("fetch(hdrMs=\(fetch.headersDurationMs.map(String.init) ?? "-"),totalMs=\(fetch.totalDurationMs.map(String.init) ?? "-"),phase=\(fetch.lastPhase ?? "-"))")
+            }
+            if let sse = rec.sseMetrics {
+                channelParts.append("sse(hdrMs=\(sse.headersDurationMs.map(String.init) ?? "-"),firstMs=\(sse.firstChunkMs.map(String.init) ?? "-"),totalMs=\(sse.totalDurationMs.map(String.init) ?? "-"),phase=\(sse.lastPhase ?? "-"))")
+            }
+            if let xhr = rec.xhrMetrics {
+                channelParts.append("xhr(hdrMs=\(xhr.headersDurationMs.map(String.init) ?? "-"),totalMs=\(xhr.totalDurationMs.map(String.init) ?? "-"),phase=\(xhr.lastPhase ?? "-"))")
+            }
+            if let ws = rec.webSocketMetrics {
+                channelParts.append("ws(connectMs=\(ws.connectDurationMs.map(String.init) ?? "-"),durMs=\(ws.connectionDurationMs.map(String.init) ?? "-"),closeCode=\(ws.closeCode.map(String.init) ?? "-"),phase=\(ws.lastPhase ?? "-"))")
+            }
+            let channelsSummary = channelParts.isEmpty ? "transport=-" : channelParts.joined(separator: " ")
+            let errSummary = rec.errorSummary.map { "(\(Self.sanitize($0)))" } ?? ""
+            lines.append("- [\(fmt.string(from: rec.switchStartedAt))] \(fromStr) -> \(toStr) | coreReused=\(rec.coreReused) state=\(rec.coreStateAtSwitch ?? "-") port=\(rec.coreListeningPort.map(String.init) ?? "-") reachable=\(rec.localPortReachable.map(String.init) ?? "-") health=\(rec.healthCheckPassed.map(String.init) ?? "-") pageMs=\(totalMs.map(String.init) ?? "-") \(channelsSummary) phase=\(rec.lastChatPhase ?? "-") err=\(rec.errorCategory ?? "none")\(errSummary)")
         }
         lines.append("")
         lines.append("## 最近生命周期事件（\(events.count)）")
         for ev in events.suffix(50) {
             let sid = ev.spaceID.map { String($0.uuidString.prefix(8)) } ?? "global"
-            lines.append("- [\(fmt.string(from: ev.timestamp))] [\(sid)] \(ev.stage): \(ev.detail)")
+            lines.append("- [\(fmt.string(from: ev.timestamp))] [\(sid)] \(Self.sanitize(ev.stage)): \(Self.sanitize(ev.detail))")
         }
         return lines.joined(separator: "\n")
     }
 
-    /// 注入仅采集聊天/长连接阶段元数据（请求开始、响应头、SSE 首块/结束/异常、WS 建立/关闭/异常、XHR 兼容）的观测脚本；
+    /// 注入仅采集聊天/长连接阶段元数据（Fetch、SSE、XHR、WebSocket 四通道独立，含取消/中断与 WS tOpen 生命周期）的观测脚本；
     /// 绝不读取请求体、响应体文本、Headers、Cookie 或 Token。
     nonisolated static func metadataObserverScriptSource() -> String {
         """
@@ -294,38 +406,57 @@ final class SwitchDiagnostics: ObservableObject {
                   var isSSE = ct.indexOf("event-stream") !== -1;
                   var status = resp ? resp.status : 0;
                   var ok = resp ? resp.ok : false;
-                  postMeta(isSSE ? "sse" : "fetch", "fetch_headers", Date.now() - t0, status, ok);
-                  if (isSSE && resp && typeof resp.clone === "function") {
-                    try {
-                      var cloned = resp.clone();
-                      if (cloned && cloned.body && typeof cloned.body.getReader === "function") {
-                        var reader = cloned.body.getReader();
-                        var sawFirst = false;
-                        (function pump() {
-                          reader.read().then(function(step) {
-                            if (step && !step.done) {
-                              if (!sawFirst) {
-                                sawFirst = true;
-                                postMeta("sse", "sse_first_chunk", Date.now() - t0, status, ok);
+                  if (isSSE) {
+                    postMeta("sse", "sse_headers", Date.now() - t0, status, ok);
+                    if (resp && typeof resp.clone === "function") {
+                      try {
+                        var cloned = resp.clone();
+                        if (cloned && cloned.body && typeof cloned.body.getReader === "function") {
+                          var reader = cloned.body.getReader();
+                          var sawFirst = false;
+                          (function pump() {
+                            reader.read().then(function(step) {
+                              if (step && !step.done) {
+                                if (!sawFirst) {
+                                  sawFirst = true;
+                                  postMeta("sse", "sse_first_chunk", Date.now() - t0, status, ok);
+                                }
+                                pump();
+                              } else {
+                                postMeta("sse", "sse_end", Date.now() - t0, status, ok);
                               }
-                              pump();
-                            } else {
-                              postMeta("sse", "sse_end", Date.now() - t0, status, ok);
-                            }
-                          }, function() {
-                            postMeta("sse", "sse_error", Date.now() - t0, status, false);
-                          });
-                        })();
-                      } else {
+                            }, function(err) {
+                              var isAbort = err && err.name === "AbortError";
+                              postMeta("sse", isAbort ? "sse_cancel" : "sse_error", Date.now() - t0, status, false);
+                            });
+                          })();
+                        } else {
+                          postMeta("sse", "sse_unobservable", Date.now() - t0, status, ok);
+                        }
+                      } catch (_) {
                         postMeta("sse", "sse_unobservable", Date.now() - t0, status, ok);
                       }
-                    } catch (_) {
-                      postMeta("sse", "sse_unobservable", Date.now() - t0, status, ok);
+                    }
+                  } else {
+                    postMeta("fetch", "fetch_headers", Date.now() - t0, status, ok);
+                    if (resp && typeof resp.clone === "function") {
+                      try {
+                        var clonedFetch = resp.clone();
+                        if (clonedFetch && typeof clonedFetch.arrayBuffer === "function") {
+                          clonedFetch.arrayBuffer().then(function() {
+                            postMeta("fetch", "fetch_end", Date.now() - t0, status, ok);
+                          }, function(err) {
+                            var isAbort = err && err.name === "AbortError";
+                            postMeta("fetch", isAbort ? "fetch_cancel" : "fetch_error", Date.now() - t0, status, false);
+                          });
+                        }
+                      } catch (_) {}
                     }
                   }
                   return resp;
                 }, function(err) {
-                  postMeta("fetch", "fetch_error", Date.now() - t0, 0, false);
+                  var isAbort = err && err.name === "AbortError";
+                  postMeta("fetch", isAbort ? "fetch_cancel" : "fetch_error", Date.now() - t0, 0, false);
                   throw err;
                 });
               }
@@ -336,19 +467,23 @@ final class SwitchDiagnostics: ObservableObject {
             window.WebSocket = new Proxy(OrigWS, {
               construct: function(target, args, newTarget) {
                 var t0 = Date.now();
+                var tOpen = 0;
                 postMeta("websocket", "ws_start", 0, 0, true);
                 var ws = Reflect.construct(target, args, newTarget);
                 try {
                   ws.addEventListener("open", function() {
-                    postMeta("websocket", "ws_open", Date.now() - t0, 101, true);
+                    tOpen = Date.now();
+                    postMeta("websocket", "ws_open", tOpen - t0, 101, true);
                   }, { once: true });
                   ws.addEventListener("close", function(ev) {
                     var code = (ev && typeof ev.code === "number") ? ev.code : 0;
                     var clean = ev ? Boolean(ev.wasClean) : false;
-                    postMeta("websocket", "ws_close", Date.now() - t0, code, clean);
+                    var activeMs = tOpen > 0 ? (Date.now() - tOpen) : 0;
+                    postMeta("websocket", "ws_close", activeMs, code, clean);
                   }, { once: true });
                   ws.addEventListener("error", function() {
-                    postMeta("websocket", "ws_error", Date.now() - t0, 0, false);
+                    var durMs = tOpen > 0 ? (Date.now() - tOpen) : (Date.now() - t0);
+                    postMeta("websocket", "ws_error", durMs, 0, false);
                   }, { once: true });
                 } catch (_) {}
                 return ws;
@@ -363,7 +498,7 @@ final class SwitchDiagnostics: ObservableObject {
               apply: function(target, thisArg, args) {
                 try {
                   if (trackedXHR && args && args.length >= 2 && isLikelyChatEndpoint(args[1])) {
-                    trackedXHR.set(thisArg, { t0: 0, headersLogged: false });
+                    trackedXHR.set(thisArg, { t0: 0, headersLogged: false, finished: false });
                   }
                 } catch (_) {}
                 return Reflect.apply(target, thisArg, args);
@@ -376,12 +511,19 @@ final class SwitchDiagnostics: ObservableObject {
                   if (meta) {
                     meta.t0 = Date.now();
                     postMeta("xhr", "xhr_start", 0, 0, true);
+                    thisArg.addEventListener("abort", function() {
+                      if (!meta.finished) {
+                        meta.finished = true;
+                        postMeta("xhr", "xhr_cancel", Date.now() - meta.t0, thisArg.status || 0, false);
+                      }
+                    }, { once: true });
                     thisArg.addEventListener("readystatechange", function() {
                       try {
                         if (thisArg.readyState === 2 && !meta.headersLogged) {
                           meta.headersLogged = true;
                           postMeta("xhr", "xhr_headers", Date.now() - meta.t0, thisArg.status || 0, (thisArg.status >= 200 && thisArg.status < 400));
-                        } else if (thisArg.readyState === 4) {
+                        } else if (thisArg.readyState === 4 && !meta.finished) {
+                          meta.finished = true;
                           var ok4 = thisArg.status >= 200 && thisArg.status < 400;
                           postMeta("xhr", ok4 ? "xhr_end" : "xhr_error", Date.now() - meta.t0, thisArg.status || 0, ok4);
                         }
@@ -414,7 +556,7 @@ final class SwitchDiagnostics: ObservableObject {
         }
     }
 
-    private func sanitizeURL(_ raw: String) -> String {
+    nonisolated static func sanitizeURL(_ raw: String) -> String {
         guard let url = URL(string: raw), let scheme = url.scheme, let host = url.host else {
             return "(non-http)"
         }
@@ -422,7 +564,36 @@ final class SwitchDiagnostics: ObservableObject {
         return "\(scheme)://\(host)\(path)"
     }
 
-    private func sanitize(_ text: String) -> String {
-        String(text.replacingOccurrences(of: "\n", with: " ").prefix(120))
+    /// 深度脱敏文本：
+    /// 1. 剥离任意内嵌 URL 的 userinfo (user:pass@)、query (?...) 与 fragment (#...)；
+    /// 2. 脱敏 Bearer Token、常见 API Key（sk-/AIza/ghp_/xox*）；
+    /// 3. 脱敏 token=/password=/cookie=/auth= 等键值对与 Authorization/Cookie 请求头。
+    nonisolated static func sanitize(_ text: String) -> String {
+        var out = text
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+
+        if let urlRegex = try? NSRegularExpression(pattern: #"(?:https?|wss?)://[^\s"'<>()]+"#, options: [.caseInsensitive]) {
+            let matches = urlRegex.matches(in: out, range: NSRange(out.startIndex..., in: out))
+            for m in matches.reversed() {
+                guard let r = Range(m.range, in: out) else { continue }
+                let rawURL = String(out[r])
+                out.replaceSubrange(r, with: sanitizeURL(rawURL))
+            }
+        }
+
+        out = replacingMatches(in: out, pattern: #"[A-Za-z0-9._%+-]+:[^\s/@]+@([A-Za-z0-9.-]+)"#, template: "[REDACTED]@$1")
+        out = replacingMatches(in: out, pattern: #"(?i)\b(Bearer)\s+[A-Za-z0-9._~+/=-]+"#, template: "$1 [REDACTED]")
+        out = replacingMatches(in: out, pattern: #"(?i)\b(Authorization|Cookie|Set-Cookie)\s*:\s*[^;\s]+"#, template: "$1: [REDACTED]")
+        out = replacingMatches(in: out, pattern: #"\b(?:sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{8,}|xox[a-zA-Z]-[A-Za-z0-9-]{8,})\b"#, template: "[REDACTED_KEY]")
+        out = replacingMatches(in: out, pattern: #"(?i)\b(token|access_token|refresh_token|password|passwd|secret|cookie|auth|api_key|apikey|session_id)\s*=\s*[^\s&;\"']+"#, template: "$1=[REDACTED]")
+
+        return String(out.prefix(160))
+    }
+
+    private nonisolated static func replacingMatches(in input: String, pattern: String, template: String) -> String {
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return input }
+        let range = NSRange(input.startIndex..., in: input)
+        return regex.stringByReplacingMatches(in: input, range: range, withTemplate: template)
     }
 }
