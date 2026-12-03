@@ -239,6 +239,7 @@ enum ProxyManager {
         let ip: String?
         let countryCode: String?
         let city: String?
+        let timeZoneID: String?
         let asnOrg: String?
         let asnType: String?
         let latencyMs: Int?
@@ -251,6 +252,7 @@ enum ProxyManager {
         let exitIP: String?
         let countryCode: String?
         let city: String?
+        let timeZoneID: String?
         let asnOrg: String?
         let findings: [IPSourceFinding]
         let blockedReason: String?
@@ -330,10 +332,23 @@ enum ProxyManager {
         return (finding?.ip, finding?.countryCode)
     }
 
+    /// 检测手机是否开启了系统级 VPN（如小火箭 / Clash TUN）。
+    /// iOS 沙盒下系统 VPN 会接管全局默认路由，导致 Kairo 内置节点被迫二次套娃转发。
+    nonisolated static func activeSystemVPNInterfaces() -> [String] {
+        guard let dict = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any],
+              let scoped = dict["__SCOPED__"] as? [String: Any] else {
+            return []
+        }
+        return scoped.keys.filter { key in
+            let lower = key.lowercased()
+            return lower.hasPrefix("utun") || lower.hasPrefix("ppp") || lower.hasPrefix("ipsec") || lower.hasPrefix("tap") || lower.hasPrefix("tun")
+        }.sorted()
+    }
+
     static func checkIPPurity(proxy: ProxyConfig) async -> IPPurityReport {
         guard let configs = try? proxyConfigurations(for: proxy) else {
             return IPPurityReport(
-                exitIP: nil, countryCode: nil, city: nil, asnOrg: nil,
+                exitIP: nil, countryCode: nil, city: nil, timeZoneID: nil, asnOrg: nil,
                 findings: [], blockedReason: "代理未配置，已保持离线不直连", riskWarnings: []
             )
         }
@@ -359,7 +374,7 @@ enum ProxyManager {
         let valid = findings.filter { $0.ip != nil || $0.countryCode != nil }
         guard !valid.isEmpty else {
             return IPPurityReport(
-                exitIP: nil, countryCode: nil, city: nil, asnOrg: nil,
+                exitIP: nil, countryCode: nil, city: nil, timeZoneID: nil, asnOrg: nil,
                 findings: findings,
                 blockedReason: "多源 IP 检测均不可达或超时，已断开不直连",
                 riskWarnings: []
@@ -373,6 +388,7 @@ enum ProxyManager {
                 exitIP: primaryIP,
                 countryCode: valid.compactMap(\.countryCode).first,
                 city: valid.compactMap(\.city).first,
+                timeZoneID: valid.compactMap(\.timeZoneID).first,
                 asnOrg: valid.compactMap(\.asnOrg).first,
                 findings: valid,
                 blockedReason: "检测到 Tor 匿名出口，AI 厂商高危拦截，已断开不直连",
@@ -387,6 +403,7 @@ enum ProxyManager {
                     exitIP: f.ip ?? valid.compactMap(\.ip).first,
                     countryCode: cc,
                     city: f.city ?? valid.compactMap(\.city).first,
+                    timeZoneID: f.timeZoneID ?? valid.compactMap(\.timeZoneID).first,
                     asnOrg: f.asnOrg ?? valid.compactMap(\.asnOrg).first,
                     findings: valid,
                     blockedReason: "\(f.sourceName) 检测到\(reason)，已断开不直连",
@@ -402,6 +419,7 @@ enum ProxyManager {
                 exitIP: valid.compactMap(\.ip).first,
                 countryCode: distinctCountries.first,
                 city: valid.compactMap(\.city).first,
+                timeZoneID: valid.compactMap(\.timeZoneID).first,
                 asnOrg: valid.compactMap(\.asnOrg).first,
                 findings: valid,
                 blockedReason: "多源 IP 归属地不一致（\(distinctCountries.joined(separator: " / "))），存在定位漂移风控风险，已断开",
@@ -434,6 +452,7 @@ enum ProxyManager {
             exitIP: primaryIP,
             countryCode: primaryCC,
             city: primaryCity,
+            timeZoneID: valid.compactMap(\.timeZoneID).first,
             asnOrg: primaryOrg,
             findings: valid,
             blockedReason: nil,
@@ -458,7 +477,7 @@ enum ProxyManager {
             }
         }
         return IPSourceFinding(sourceName: "Cloudflare", ip: ip, countryCode: loc,
-                               city: nil, asnOrg: nil, asnType: nil, latencyMs: ms,
+                               city: nil, timeZoneID: nil, asnOrg: nil, asnType: nil, latencyMs: ms,
                                isProxyOrHosting: false, isTor: false)
     }
 
@@ -476,13 +495,15 @@ enum ProxyManager {
         let conn = json["connection"] as? [String: Any]
         let org = (conn?["org"] as? String) ?? (conn?["isp"] as? String)
         let connType = conn?["type"] as? String
-        let sec = json["security"] as? [String: Any]
+        let tzObj = json["timezone"] as? [String: Any]
+            let tzID = tzObj?["id"] as? String
+            let sec = json["security"] as? [String: Any]
         let isTor = (sec?["tor"] as? Bool) == true
         let isProxy = (sec?["proxy"] as? Bool) == true
             || (sec?["vpn"] as? Bool) == true
             || (sec?["hosting"] as? Bool) == true
         return IPSourceFinding(sourceName: "ipwho.is", ip: ip, countryCode: cc,
-                               city: city, asnOrg: org, asnType: connType, latencyMs: ms,
+                               city: city, timeZoneID: (json["timezone"] as? [String: Any])?["id"] as? String, asnOrg: org, asnType: connType, latencyMs: ms,
                                isProxyOrHosting: isProxy, isTor: isTor)
     }
 
@@ -498,7 +519,7 @@ enum ProxyManager {
         let city = json["city"] as? String
         let org = json["org"] as? String
         return IPSourceFinding(sourceName: "ipinfo.io", ip: ip, countryCode: cc,
-                               city: city, asnOrg: org, asnType: nil, latencyMs: ms,
+                               city: city, timeZoneID: json["timezone"] as? String, asnOrg: org, asnType: nil, latencyMs: ms,
                                isProxyOrHosting: false, isTor: false)
     }
 
@@ -514,7 +535,7 @@ enum ProxyManager {
         let city = json["cityName"] as? String
         let isProxy = (json["isProxy"] as? Bool) == true
         return IPSourceFinding(sourceName: "FreeIPAPI", ip: ip, countryCode: cc,
-                               city: city, asnOrg: nil, asnType: nil, latencyMs: ms,
+                               city: city, timeZoneID: nil, asnOrg: nil, asnType: nil, latencyMs: ms,
                                isProxyOrHosting: isProxy, isTor: false)
     }
 
