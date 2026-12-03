@@ -209,7 +209,7 @@ enum TrackingParams {
         "_ga", "_gl", "yclid", "dclid", "vero_id", "vero_conv", "igshid",
         "ttclid", "li_fat_id", "srsltid", "gad_source", "utm_id",
         // aloth/trackless-links & sanitize-it 补充分享追踪参数
-        "si", "share_id", "spm", "spm_id_from", "from", "ref_src", "feature", "u_code", "sourcetype",
+        "spm", "spm_id_from", "ref_src", "u_code", "sourcetype",
     ]
 
     /// 去掉追踪参数后的网址；没东西可去返回 nil（原样放行）。
