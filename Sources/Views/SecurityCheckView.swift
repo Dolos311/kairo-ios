@@ -22,6 +22,7 @@ struct SecurityCheckView: View {
 
     // 所有次级区默认不展开
     @State private var showNodeSwitcher = false
+    @State private var expandedSubIDs: Set<UUID> = []
     @State private var showFindings = false
     @State private var showIsolation = false
 
@@ -228,37 +229,51 @@ struct SecurityCheckView: View {
     private var secondarySection: some View {
         VStack(spacing: 12) {
             DisclosureGroup(isExpanded: $showNodeSwitcher) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("点击节点立即切换；长按任意节点可实时测速。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.top, 4)
-
+                VStack(alignment: .leading, spacing: 8) {
                     if subscriptionStore.subscriptions.isEmpty {
                         Text("暂无订阅，请前往「设置 → 代理订阅」导入。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
+                            .padding(.top, 4)
                     } else {
                         ForEach(subscriptionStore.subscriptions) { sub in
                             let aiNodes = sub.nodes.filter {
                                 $0.country.map { AIRegionPolicy.isSupported(countryCode: $0) } ?? true
                             }
                             if !aiNodes.isEmpty {
-                                Text(sub.name)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                                    .padding(.top, 4)
-
-                                ForEach(aiNodes) { node in
-                                    nodeRow(node: node, subscriptionID: sub.id)
+                                DisclosureGroup(isExpanded: Binding(
+                                    get: { expandedSubIDs.contains(sub.id) },
+                                    set: { open in
+                                        if open { expandedSubIDs.insert(sub.id) }
+                                        else { expandedSubIDs.remove(sub.id) }
+                                    }
+                                )) {
+                                    VStack(spacing: 6) {
+                                        ForEach(aiNodes) { node in
+                                            nodeRow(node: node, subscriptionID: sub.id)
+                                        }
+                                    }
+                                    .padding(.top, 6)
+                                } label: {
+                                    HStack {
+                                        Text(sub.name)
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                        Spacer()
+                                        Text("\(aiNodes.count) 个节点")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
                                 }
+                                .padding(.vertical, 4)
                             }
                         }
                     }
                 }
-                .padding(.top, 4)
+                .padding(.top, 6)
             } label: {
-                Label("切换代理节点（支持长按测速）", systemImage: "arrow.triangle.2.circlepath")
+                Label("切换代理节点", systemImage: "arrow.triangle.2.circlepath")
                     .font(.subheadline.weight(.medium))
             }
             .padding(16)
@@ -268,23 +283,36 @@ struct SecurityCheckView: View {
                 DisclosureGroup(isExpanded: $showFindings) {
                     VStack(spacing: 10) {
                         ForEach(report.findings) { item in
-                            VStack(alignment: .leading, spacing: 3) {
+                            VStack(alignment: .leading, spacing: 5) {
                                 HStack {
                                     Text(item.sourceName).font(.subheadline.weight(.semibold))
+                                    if let ms = item.latencyMs {
+                                        Text("\(ms) ms")
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                    }
                                     Spacer()
-                                    Text(item.countryCode ?? "--")
+                                    Text("\(flagEmoji(for: item.countryCode)) \(item.countryCode ?? "--")")
                                         .font(.caption.weight(.semibold))
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 2)
                                         .background(AIRegionPolicy.isSupported(countryCode: item.countryCode) ? Color.green.opacity(0.15) : Color.red.opacity(0.2), in: Capsule())
                                 }
-                                Text("IP：\(item.ip ?? "未知")\(item.city.map { " · \($0)" } ?? "")")
+                                Text("出口 IP：\(item.ip ?? "未知")\(item.city.map { " · 城市：\($0)" } ?? "")")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                 if let org = item.asnOrg {
-                                    Text("ASN：\(org)")
+                                    Text("运营商 / ASN：\(org)\(item.asnType.map { "（\($0.uppercased())）" } ?? "")")
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
+                                }
+                                HStack(spacing: 10) {
+                                    Label(item.isTor ? "Tor 匿名出口" : "非 Tor", systemImage: item.isTor ? "xmark.circle.fill" : "checkmark.circle.fill")
+                                        .font(.caption2)
+                                        .foregroundStyle(item.isTor ? .red : .green)
+                                    Label(item.isProxyOrHosting ? "代理 / 机房库标记" : "未命中代理标记", systemImage: item.isProxyOrHosting ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                                        .font(.caption2)
+                                        .foregroundStyle(item.isProxyOrHosting ? .orange : .green)
                                 }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -408,9 +436,7 @@ struct SecurityCheckView: View {
                 .foregroundStyle(.red)
                 .lineLimit(1)
         case nil:
-            Text("长按测速")
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
+            EmptyView()
         }
     }
 
