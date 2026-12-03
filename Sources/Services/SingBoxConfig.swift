@@ -43,18 +43,7 @@ enum SingBoxConfig {
     /// AdGuard Filters、hagezi DNS 黑名单里最常见的那几十个
     /// （完整清单太大，手机上只放最常见的；以后订阅更新时再扩）。
     /// 被拒的只是追踪器，网页本身照常打开——和 uBlock 干的是一回事。
-    static let blockedSuffixes: [String] = [
-        "doubleclick.net", "googlesyndication.com", "google-analytics.com",
-        "googletagmanager.com", "googleadservices.com", "adservice.google.com",
-        "analytics.twitter.com",
-        "ads.yahoo.com", "adsystem.com", "amazon-adsystem.com",
-        "scorecardresearch.com", "hotjar.com", "mixpanel.com", "segment.io",
-        "amplitude.com", "branch.io", "appsflyer.com", "adjust.com",
-        "criteo.com", "taboola.com", "outbrain.com", "matomo.org",
-        "plausible.io", "umami.is", "clarity.ms", "fullstory.com",
-        "logrocket.com", "bugsnag.com", "sentry.io", "newrelic.com",
-        "datadoghq.com", "telemetry.mozilla.org",
-    ]
+    static let blockedSuffixes: [String] = []
 
     /// Meta 登录 / 聊天要用的域名（v0.3.13 加的，见下面 dns.rules）：
     /// 登录不是 muse.ai 一个站的事——点“继续”之后，登录页在
@@ -193,10 +182,8 @@ enum SingBoxConfig {
                 ["type": "direct", "tag": "direct"],
             ],
             "route": [
-                // 先拦追踪器，再走代理。
-                "rules": [
-                    ["domain_suffix": blockedSuffixes, "action": "reject"],
-                ],
+                // 不在路由层拦截任何域名，避免误伤登录与风控验证脚本。
+                "rules": [],
                 "final": "proxy",
                 "auto_detect_interface": true,
                 // 出站服务器自己的域名用本地 DNS 解析（启动引导），
