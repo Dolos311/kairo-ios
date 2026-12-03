@@ -161,12 +161,25 @@ enum FingerprintScript {
         // 数值和字符串本来就是一致的，改了反而对不上。
         // 调原方法时万一抛错（非法枚举），重抛一个干净的错，
         // 不让 Proxy 的帧出现在调用栈里。
+        var webglDebugContexts = typeof WeakSet !== "undefined" ? new WeakSet() : null;
         function spoofWebGL(proto) {
           if (!proto) { return; }
+          if (proto.getExtension) {
+            spoofMethod(proto, "getExtension", function(orig, args) {
+              var ext = orig.apply(this, args);
+              try {
+                if (ext && args[0] === "WEBGL_debug_renderer_info" && webglDebugContexts) {
+                  webglDebugContexts.add(this);
+                }
+              } catch (_) {}
+              return ext;
+            });
+          }
           spoofMethod(proto, "getParameter", function(orig, args) {
             var p = args[0];
-            if (p === 37445) { return P.webglVendor; }
-            if (p === 37446) { return P.webglRenderer; }
+            if ((p === 37445 || p === 37446) && (!webglDebugContexts || webglDebugContexts.has(this))) {
+              return p === 37445 ? P.webglVendor : P.webglRenderer;
+            }
             try { return orig.apply(this, args); }
             catch (err) { throw new Error(err && err.message ? err.message : String(err)); }
           });
@@ -288,56 +301,7 @@ enum FingerprintScript {
             });
           }
         } catch (e) {}
-        // ---- 同源内联 Worker 同步（masque / CthulhuJs 思路）：拦截 Blob Worker 前置注入语言与时区上下文 ----
-        try {
-          if (typeof window.Worker === "function" && typeof Blob === "function" && URL && URL.createObjectURL) {
-            var blobContents = new WeakMap();
-            var OrigBlob = Blob;
-            window.Blob = new Proxy(OrigBlob, {
-              construct: function(target, args, newTarget) {
-                var instance = Reflect.construct(target, args, newTarget);
-                try {
-                  if (args && Array.isArray(args[0]) && args[1] && String(args[1].type || "").indexOf("javascript") !== -1) {
-                    blobContents.set(instance, args[0].join(""));
-                  }
-                } catch (_) {}
-                return instance;
-              }
-            });
-            try { Object.defineProperty(OrigBlob.prototype, "constructor", { value: window.Blob, configurable: true, writable: true }); } catch (_) {}
-            var blobURLMap = new Map();
-            var origCreateURL = URL.createObjectURL;
-            URL.createObjectURL = new Proxy(origCreateURL, {
-              apply: function(target, thisArg, args) {
-                var u = Reflect.apply(target, thisArg, args);
-                try {
-                  if (args[0] && blobContents.has(args[0])) {
-                    blobURLMap.set(u, blobContents.get(args[0]));
-                  }
-                } catch (_) {}
-                return u;
-              }
-            });
-            var OrigWorker = window.Worker;
-            window.Worker = new Proxy(OrigWorker, {
-              construct: function(target, args, newTarget) {
-                try {
-                  var scriptURL = String(args[0] || "");
-                  if (blobURLMap.has(scriptURL)) {
-                    var workerShim = "(function(){try{Object.defineProperty(self.navigator,'language',{get:function(){return " + JSON.stringify(P.language) + ";}});Object.defineProperty(self.navigator,'languages',{get:function(){return " + JSON.stringify(P.languages) + ";}});Object.defineProperty(self.navigator,'hardwareConcurrency',{get:function(){return " + JSON.stringify(P.hardwareConcurrency) + ";}});}catch(_){}})();";
-                    var patchedBlob = new OrigBlob([workerShim + blobURLMap.get(scriptURL)], { type: "application/javascript" });
-                    var patchedURL = origCreateURL.call(URL, patchedBlob);
-                    var nextArgs = Array.prototype.slice.call(args);
-                    nextArgs[0] = patchedURL;
-                    return Reflect.construct(target, nextArgs, newTarget);
-                  }
-                } catch (_) {}
-                return Reflect.construct(target, args, newTarget);
-              }
-            });
-            try { Object.defineProperty(OrigWorker.prototype, "constructor", { value: window.Worker, configurable: true, writable: true }); } catch (_) {}
-          }
-        } catch (e) {}
+
         // ---- Intl：默认语言和时区都按固定指纹走 ----
         // 没指定时区就按固定时区格式化；resolvedOptions 报出来的
         // timeZone / locale 也改成固定值。
