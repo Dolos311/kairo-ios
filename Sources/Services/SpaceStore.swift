@@ -8,6 +8,17 @@ import WebKit
 /// Space's data store. Data stores persist; WebViews do not.
 @MainActor
 final class SpaceStore: ObservableObject {
+    enum PersistenceError: LocalizedError {
+        case vaultLocked(String?)
+
+        var errorDescription: String? {
+            switch self {
+            case .vaultLocked(let reason):
+                return reason ?? "加密存储已锁定，为保护原有空间数据，本次写入已中止。"
+            }
+        }
+    }
+
     @Published private(set) var spaces: [Space] = []
     @Published private(set) var activeSpaceID: UUID?
     @Published private(set) var persistenceError: String?
@@ -15,12 +26,19 @@ final class SpaceStore: ObservableObject {
 
     var activeSpace: Space? { spaces.first { $0.id == activeSpaceID } }
 
-    private let fileURL: URL = {
-        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        return dir.appendingPathComponent("spaces.json")
-    }()
+    private let fileURL: URL
+    private let writeHandler: (Data, URL) throws -> Void
+    private let readHandler: (URL) throws -> Data?
 
-    init() {
+    init(
+        fileURL: URL? = nil,
+        writeHandler: @escaping (Data, URL) throws -> Void = { data, url in try SecureFileStore.write(data, to: url) },
+        readHandler: @escaping (URL) throws -> Data? = { url in try SecureFileStore.read(from: url) }
+    ) {
+        self.fileURL = fileURL ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("spaces.json")
+        self.writeHandler = writeHandler
+        self.readHandler = readHandler
         load()
     }
 
@@ -41,9 +59,16 @@ final class SpaceStore: ObservableObject {
                           setupConfirmed: setupConfirmed,
                           lockdownMode: lockdownMode,
                           canvasFarbling: canvasFarbling)
+        let backupSpaces = spaces
+        let backupActive = activeSpaceID
         spaces.append(space)
         activeSpaceID = space.id
-        save()
+        do {
+            try saveOrThrow()
+        } catch {
+            spaces = backupSpaces
+            activeSpaceID = backupActive
+        }
     }
 
 
@@ -52,13 +77,20 @@ final class SpaceStore: ObservableObject {
         var finalized = space
         finalized.setupConfirmed = true
         finalized.lastUsedAt = Date()
+        let backupSpaces = spaces
+        let backupActive = activeSpaceID
         if let i = spaces.firstIndex(where: { $0.id == finalized.id }) {
             spaces[i] = finalized
         } else {
             spaces.append(finalized)
         }
         activeSpaceID = finalized.id
-        save()
+        do {
+            try saveOrThrow()
+        } catch {
+            spaces = backupSpaces
+            activeSpaceID = backupActive
+        }
     }
 
     static func discardDraftDataStore(id: UUID) async {
@@ -73,8 +105,13 @@ final class SpaceStore: ObservableObject {
     /// 指纹创建时定死，改了等于换了一个人，会被关联。
     func updateSpace(_ space: Space) {
         guard let i = spaces.firstIndex(where: { $0.id == space.id }) else { return }
+        let backup = spaces[i]
         spaces[i] = space
-        save()
+        do {
+            try saveOrThrow()
+        } catch {
+            spaces[i] = backup
+        }
     }
 
     /// 把订阅里的一个节点配成一个空间的代理。
@@ -119,24 +156,41 @@ final class SpaceStore: ObservableObject {
     func applyProxy(node: ProxyNode, subscriptionID: UUID, to space: Space, previousNode: ProxyNode? = nil) async throws {
         guard let index = spaces.firstIndex(where: { $0.id == space.id }) else { return }
         let previousSpace = spaces[index]
+        let isActiveTarget = (activeSpaceID == previousSpace.id || activeSpaceID == nil)
         let coreBackup = CoreManager.shared.activeNodeSnapshot()
-        let resolvedOldNode: ProxyNode? = previousNode ?? (coreBackup?.id == previousSpace.id ? coreBackup?.node : nil)
+        let resolvedOldNode: ProxyNode? = previousNode ?? previousSpace.lastAppliedNode ?? (coreBackup?.id == previousSpace.id ? coreBackup?.node : nil)
 
         var updated = previousSpace
         let cfg = Self.proxyConfig(for: node, subscriptionID: subscriptionID, spaceIndex: index)
         updated.proxy = cfg
         updated.proxyEnabled = true
+        updated.lastAppliedNode = (node.kind == .none ? nil : node)
 
         let dataStore = WKWebsiteDataStore(forIdentifier: previousSpace.dataStoreID)
+        let previousProxyConfigs = dataStore.proxyConfigurations
         do {
-            if updated.proxy.kind == .local {
-                try await CoreManager.shared.startCore(for: updated, node: node)
+            if isActiveTarget {
+                if updated.proxy.kind == .local {
+                    try await CoreManager.shared.startCore(for: updated, node: node)
+                } else {
+                    CoreManager.shared.stopCore(for: previousSpace)
+                }
+                try await ProxyManager.apply(space: updated, to: dataStore)
             } else {
-                CoreManager.shared.stopCore(for: previousSpace)
+                // 非活动空间：不打断当前活动空间内核；local 节点使用独立测速服务验证，HTTP/SOCKS5 直接验证。
+                if updated.proxy.kind == .local {
+                    _ = try SingBoxConfig.build(node: node, localPort: CoreManager.spacePort)
+                    let (ms, err) = await CoreManager.shared.testNode(node)
+                    guard ms != nil else {
+                        throw ProxyManager.ProxyError.proxyUnreachable(err ?? "节点连通校验失败")
+                    }
+                    dataStore.proxyConfigurations = try ProxyManager.proxyConfigurations(for: updated.proxy)
+                } else {
+                    try await ProxyManager.apply(space: updated, to: dataStore)
+                }
             }
-            try await ProxyManager.apply(space: updated, to: dataStore)
             spaces[index] = updated
-            save()
+            try saveOrThrow()
             SwitchDiagnostics.shared.markProxyApplied(
                 spaceID: updated.id,
                 dataStoreID: updated.dataStoreID,
@@ -144,46 +198,56 @@ final class SpaceStore: ObservableObject {
                 summary: "applied \(node.label)"
             )
         } catch {
-            // 回滚：恢复旧节点与旧内核并重新校验，任何恢复失败都强制离线（绝不直连）。
+            // 回滚内存、数据仓库与内核状态，并重新验证旧节点；持久化或旧节点恢复失败时保持离线（绝不直连）。
             CoreManager.shared.invalidateNodeVerification(for: node)
+            spaces[index] = previousSpace
             var rollbackSucceeded = false
             if previousSpace.proxyEnabled && previousSpace.proxy.kind != .none {
                 do {
-                    if previousSpace.proxy.kind == .local {
-                        if let resolvedOldNode {
-                            try await CoreManager.shared.startCore(for: previousSpace, node: resolvedOldNode)
+                    if isActiveTarget {
+                        if previousSpace.proxy.kind == .local {
+                            if let resolvedOldNode {
+                                try await CoreManager.shared.startCore(for: previousSpace, node: resolvedOldNode)
+                                try await ProxyManager.apply(space: previousSpace, to: dataStore)
+                                rollbackSucceeded = true
+                            }
+                        } else {
+                            CoreManager.shared.stopCore(for: updated)
                             try await ProxyManager.apply(space: previousSpace, to: dataStore)
                             rollbackSucceeded = true
                         }
                     } else {
-                        CoreManager.shared.stopCore(for: updated)
-                        try await ProxyManager.apply(space: previousSpace, to: dataStore)
+                        dataStore.proxyConfigurations = previousProxyConfigs
                         rollbackSucceeded = true
                     }
                 } catch {
                     rollbackSucceeded = false
                 }
             } else {
-                CoreManager.shared.stopCore(for: updated)
+                if isActiveTarget {
+                    CoreManager.shared.stopCore(for: updated)
+                }
                 dataStore.proxyConfigurations = []
                 rollbackSucceeded = true
             }
 
             if rollbackSucceeded {
                 spaces[index] = previousSpace
-                save()
+                try? saveOrThrow()
                 SwitchDiagnostics.shared.recordError(
                     spaceID: previousSpace.id,
                     category: "proxy_apply_rollback_restored",
                     summary: error.localizedDescription
                 )
             } else {
-                CoreManager.shared.stopSpaceCore()
+                if isActiveTarget {
+                    CoreManager.shared.stopSpaceCore()
+                }
                 dataStore.proxyConfigurations = []
                 var offlineSpace = previousSpace
                 offlineSpace.proxyEnabled = false
                 spaces[index] = offlineSpace
-                save()
+                try? saveOrThrow()
                 SwitchDiagnostics.shared.recordError(
                     spaceID: previousSpace.id,
                     category: "proxy_rollback_offline",
@@ -198,24 +262,47 @@ final class SpaceStore: ObservableObject {
     /// 开关本身不换节点——开了但没配过节点，还是离线，等用户挑一个。
     func setProxyEnabled(_ enabled: Bool, for space: Space) {
         guard let index = spaces.firstIndex(where: { $0.id == space.id }) else { return }
+        let backup = spaces[index]
         var updated = space
         updated.proxyEnabled = enabled
         spaces[index] = updated
-        save()
-        // 关了代理，内核也不用跑了，顺手关掉。
+        do {
+            try saveOrThrow()
+        } catch {
+            spaces[index] = backup
+            return
+        }
+        // 仅在配置持久化成功后才关闭内核，避免内存与磁盘状态不一致。
         if !enabled {
             CoreManager.shared.stopCore(for: space)
         }
     }
 
-    func deleteSpace(_ space: Space) {
+    func deleteSpaceOrThrow(_ space: Space) throws {
+        let backupSpaces = spaces
+        let backupActive = activeSpaceID
         spaces.removeAll { $0.id == space.id }
         if activeSpaceID == space.id { activeSpaceID = spaces.first?.id }
-        // 删空间就把它的登录、缓存、本地存储一起清掉，
-        // 不然数据还留在手机里，等于没删。
-        Task { await wipeSpaceData(space) }
+        do {
+            try saveOrThrow()
+        } catch {
+            spaces = backupSpaces
+            activeSpaceID = backupActive
+            throw error
+        }
+        // 严格顺序：必须先持久化新空间列表，成功后再停止内核并清理登录/缓存数据。
         CoreManager.shared.stopCore(for: space)
-        save()
+        Task { await wipeSpaceData(space) }
+    }
+
+    @discardableResult
+    func deleteSpace(_ space: Space) -> Bool {
+        do {
+            try deleteSpaceOrThrow(space)
+            return true
+        } catch {
+            return false
+        }
     }
 
     func switchTo(_ space: Space) {
@@ -247,8 +334,9 @@ final class SpaceStore: ObservableObject {
     /// 一个空间只能登录一个 AI，换了就把旧 AI 的登录数据清掉，
     /// 再把首页换成新 AI 的官网。指纹不动——换 AI 不是换人，
     /// 指纹是空间的身份，改了等于换了一个人。
-    func changeAI(_ ai: AIProvider, homepageURL: String?, for space: Space) async {
+    func changeAIOrThrow(_ ai: AIProvider, homepageURL: String?, for space: Space) async throws {
         guard let index = spaces.firstIndex(where: { $0.id == space.id }) else { return }
+        let backup = spaces[index]
         var updated = space
         updated.ai = ai
         let home = (homepageURL?.isEmpty == false ? homepageURL! : ai.homepageURL)
@@ -257,16 +345,30 @@ final class SpaceStore: ObservableObject {
         // 换 AI 会清除旧网站数据；新的登录由用户在网页中完成。
         updated.setupConfirmed = true
         spaces[index] = updated
-        save()
+        do {
+            try saveOrThrow()
+        } catch {
+            spaces[index] = backup
+            throw error
+        }
+        // 仅在配置持久化成功后才清理旧 AI 的登录与缓存数据。
         await wipeSpaceData(updated)
+    }
+
+    @discardableResult
+    func changeAI(_ ai: AIProvider, homepageURL: String?, for space: Space) async -> Bool {
+        do {
+            try await changeAIOrThrow(ai, homepageURL: homepageURL, for: space)
+            return true
+        } catch {
+            return false
+        }
     }
 
     private func load() {
         do {
-            guard let data = try SecureFileStore.read(from: fileURL) else { return }
+            guard let data = try readHandler(fileURL) else { return }
             let decoded = try JSONDecoder().decode([Space].self, from: data)
-            // Legacy setupConfirmed only reflected a UI checkbox, not verified account identity.
-            // Normalize it away: the Space boundary is the data store, not a cookie-presence guess.
             var needsPortMigration = false
             spaces = decoded.map { item in
                 var normalized = item
@@ -278,22 +380,33 @@ final class SpaceStore: ObservableObject {
                 return normalized
             }
             activeSpaceID = spaces.first?.id
-            // Transparent one-time migration from the previous plaintext JSON or legacy per-space ports.
-            if !SecureFileStore.isEncrypted(fileURL) || decoded.contains(where: { !$0.setupConfirmed }) || needsPortMigration { save() }
+            if !SecureFileStore.isEncrypted(fileURL) || decoded.contains(where: { !$0.setupConfirmed }) || needsPortMigration {
+                save()
+            }
         } catch {
-            // Never interpret corrupt/undecryptable data as an empty account list.
-            // In particular, do not create a new default Space over the old file.
+            // 解密或解析失败时锁定持久化，绝不覆盖有效旧文件或创建空列表。
             persistenceLocked = true
             persistenceError = error.localizedDescription
         }
     }
 
-    private func save() {
-        guard !persistenceLocked else { return }
+    func saveOrThrow() throws {
+        guard !persistenceLocked else {
+            throw PersistenceError.vaultLocked(persistenceError)
+        }
         do {
             let data = try JSONEncoder().encode(spaces)
-            try SecureFileStore.write(data, to: fileURL)
+            try writeHandler(data, fileURL)
             persistenceError = nil
+        } catch {
+            persistenceError = error.localizedDescription
+            throw error
+        }
+    }
+
+    private func save() {
+        do {
+            try saveOrThrow()
         } catch {
             persistenceError = error.localizedDescription
         }
