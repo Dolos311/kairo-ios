@@ -284,6 +284,11 @@ final class CoreManager: ObservableObject {
         startKeepAliveLoop(spaceID: id, localPort: localPort)
     }
 
+    /// 判断指定空间与节点内核是否已处于在线状态，避免面板切换后重复冷启。
+    func isCoreActive(spaceID: UUID, nodeLabel: String?) -> Bool {
+        spaceServer != nil && spaceServerOwner == spaceID && activeSpaceParams?.node.label == nodeLabel
+    }
+
     /// 前台恢复或长时静默后检查当前空间代理监听是否仍存活，如已被系统/NAT断开则自动重载。
     func ensureSpaceCoreAlive(for space: Space, node: ProxyNode) async {
         let localPort = space.proxy.localPort ?? 18001
