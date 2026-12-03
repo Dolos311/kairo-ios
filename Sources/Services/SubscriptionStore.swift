@@ -18,12 +18,21 @@ final class SubscriptionStore: ObservableObject {
     @Published private(set) var persistenceError: String?
     private var persistenceLocked = false
 
-    private let fileURL: URL = {
-        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("subscriptions.json")
-    }()
+    private let fileURL: URL
+    private let writeHandler: (Data, URL) throws -> Void
+    private let readHandler: (URL) throws -> Data?
 
-    init() { load() }
+    init(
+        fileURL: URL? = nil,
+        writeHandler: @escaping (Data, URL) throws -> Void = { data, url in try SecureFileStore.write(data, to: url) },
+        readHandler: @escaping (URL) throws -> Data? = { url in try SecureFileStore.read(from: url) }
+    ) {
+        self.fileURL = fileURL ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("subscriptions.json")
+        self.writeHandler = writeHandler
+        self.readHandler = readHandler
+        load()
+    }
 
     /// 所有订阅里的全部节点（配上它属于哪个订阅）。
     var allNodes: [(subscription: Subscription, node: ProxyNode)] {
@@ -43,20 +52,43 @@ final class SubscriptionStore: ObservableObject {
             throw ProxyManager.ProxyError.insecureSubscriptionURL
         }
         var sub = try await ProxyManager.importSubscription(url: url, name: name ?? url.host ?? "订阅")
-        // 同一个链接再导一次 = 更新，不重复建。
+        let backup = subscriptions
         if let index = subscriptions.firstIndex(where: { $0.url == url }) {
             sub.id = subscriptions[index].id
             subscriptions[index] = sub
         } else {
             subscriptions.append(sub)
         }
-        save()
-        return sub
+        do {
+            try saveOrThrow()
+            return sub
+        } catch {
+            subscriptions = backup
+            throw error
+        }
     }
 
     func deleteSubscription(_ subscription: Subscription) {
+        let backup = subscriptions
         subscriptions.removeAll { $0.id == subscription.id }
-        save()
+        do {
+            try saveOrThrow()
+        } catch {
+            subscriptions = backup
+        }
+    }
+
+    func setInsecureConfirmed(_ confirmed: Bool, for nodeID: UUID, in subscriptionID: UUID) throws {
+        guard let subIdx = subscriptions.firstIndex(where: { $0.id == subscriptionID }),
+              let nodeIdx = subscriptions[subIdx].nodes.firstIndex(where: { $0.id == nodeID }) else { return }
+        let backup = subscriptions
+        subscriptions[subIdx].nodes[nodeIdx].allowInsecureConfirmed = confirmed
+        do {
+            try saveOrThrow()
+        } catch {
+            subscriptions = backup
+            throw error
+        }
     }
 
     func refresh(_ subscription: Subscription) async throws -> Int {
@@ -99,22 +131,32 @@ final class SubscriptionStore: ObservableObject {
 
     private func load() {
         do {
-            guard let data = try SecureFileStore.read(from: fileURL) else { return }
+            guard let data = try readHandler(fileURL) else { return }
             subscriptions = try JSONDecoder().decode([Subscription].self, from: data)
             if !SecureFileStore.isEncrypted(fileURL) { save() }
         } catch {
-            // Do not replace an unreadable subscription vault with an empty list.
             persistenceLocked = true
             persistenceError = error.localizedDescription
         }
     }
 
-    private func save() {
-        guard !persistenceLocked else { return }
+    func saveOrThrow() throws {
+        guard !persistenceLocked else {
+            throw SpaceStore.PersistenceError.vaultLocked(persistenceError)
+        }
         do {
             let data = try JSONEncoder().encode(subscriptions)
-            try SecureFileStore.write(data, to: fileURL)
+            try writeHandler(data, fileURL)
             persistenceError = nil
+        } catch {
+            persistenceError = error.localizedDescription
+            throw error
+        }
+    }
+
+    private func save() {
+        do {
+            try saveOrThrow()
         } catch {
             persistenceError = error.localizedDescription
         }
