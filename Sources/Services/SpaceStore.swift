@@ -91,7 +91,7 @@ final class SpaceStore: ObservableObject {
         case .local:
             return ProxyConfig(kind: .local, host: nil, port: nil,
                                username: nil, password: nil,
-                               localPort: 18001 + spaceIndex,
+                               localPort: CoreManager.spacePort,
                                nodeLabel: node.label,
                                country: node.country, subscriptionID: subscriptionID.uuidString)
         case .none:
@@ -103,14 +103,6 @@ final class SpaceStore: ObservableObject {
     /// 换代理就是打开代理：选了节点，开关就是开的。
     /// 换完调用方刷新网页即可；失败（比如节点不通）时空间保持离线，
     /// 不会悄悄直连。
-    /// 为空间分配不冲突的本地监听端口（避免删除前面空间后下标前移导致端口撞车）。
-    func nextLocalPort(excluding spaceID: UUID? = nil) -> Int {
-        let used = Set(spaces.filter { $0.id != spaceID }.compactMap { $0.proxy.localPort })
-        var port = 18001
-        while used.contains(port) { port += 1 }
-        return port
-    }
-
     func updatePinnedExitIP(_ ip: String, countryCode: String? = nil, for spaceID: UUID) {
         guard let i = spaces.firstIndex(where: { $0.id == spaceID }) else { return }
         let cc = countryCode?.uppercased()
@@ -120,24 +112,86 @@ final class SpaceStore: ObservableObject {
         save()
     }
 
-    func applyProxy(node: ProxyNode, subscriptionID: UUID, to space: Space) async throws {
+    /// 事务化应用代理配置：
+    /// 1) 保存旧空间配置与旧内核节点；2) 暂存并验证新节点；3) 全部通过后再提交；
+    /// 4) 失败时恢复旧节点、重启/重载旧内核并重新验证旧节点与数据仓库；
+    /// 5) 若旧节点恢复也失败，则保持空间离线（绝不直连）。
+    func applyProxy(node: ProxyNode, subscriptionID: UUID, to space: Space, previousNode: ProxyNode? = nil) async throws {
         guard let index = spaces.firstIndex(where: { $0.id == space.id }) else { return }
-        var updated = space
-        var cfg = Self.proxyConfig(for: node, subscriptionID: subscriptionID, spaceIndex: index)
-        if cfg.kind == .local {
-            cfg.localPort = space.proxy.localPort ?? nextLocalPort(excluding: space.id)
-        }
+        let previousSpace = spaces[index]
+        let coreBackup = CoreManager.shared.activeNodeSnapshot()
+        let resolvedOldNode: ProxyNode? = previousNode ?? (coreBackup?.id == previousSpace.id ? coreBackup?.node : nil)
+
+        var updated = previousSpace
+        let cfg = Self.proxyConfig(for: node, subscriptionID: subscriptionID, spaceIndex: index)
         updated.proxy = cfg
         updated.proxyEnabled = true
-        spaces[index] = updated
-        save()
-        // 协议节点先起内核（本地监听），再把代理配到数据仓库上；
-        // 内核起不来，ProxyManager.apply 的健康检查会让它离线。
-        if updated.proxy.kind == .local {
-            try await CoreManager.shared.startCore(for: updated, node: node)
+
+        let dataStore = WKWebsiteDataStore(forIdentifier: previousSpace.dataStoreID)
+        do {
+            if updated.proxy.kind == .local {
+                try await CoreManager.shared.startCore(for: updated, node: node)
+            } else {
+                CoreManager.shared.stopCore(for: previousSpace)
+            }
+            try await ProxyManager.apply(space: updated, to: dataStore)
+            spaces[index] = updated
+            save()
+            SwitchDiagnostics.shared.markProxyApplied(
+                spaceID: updated.id,
+                dataStoreID: updated.dataStoreID,
+                healthPassed: true,
+                summary: "applied \(node.label)"
+            )
+        } catch {
+            // 回滚：恢复旧节点与旧内核并重新校验，任何恢复失败都强制离线（绝不直连）。
+            CoreManager.shared.invalidateNodeVerification(for: node)
+            var rollbackSucceeded = false
+            if previousSpace.proxyEnabled && previousSpace.proxy.kind != .none {
+                do {
+                    if previousSpace.proxy.kind == .local {
+                        if let resolvedOldNode {
+                            try await CoreManager.shared.startCore(for: previousSpace, node: resolvedOldNode)
+                            try await ProxyManager.apply(space: previousSpace, to: dataStore)
+                            rollbackSucceeded = true
+                        }
+                    } else {
+                        CoreManager.shared.stopCore(for: updated)
+                        try await ProxyManager.apply(space: previousSpace, to: dataStore)
+                        rollbackSucceeded = true
+                    }
+                } catch {
+                    rollbackSucceeded = false
+                }
+            } else {
+                CoreManager.shared.stopCore(for: updated)
+                dataStore.proxyConfigurations = []
+                rollbackSucceeded = true
+            }
+
+            if rollbackSucceeded {
+                spaces[index] = previousSpace
+                save()
+                SwitchDiagnostics.shared.recordError(
+                    spaceID: previousSpace.id,
+                    category: "proxy_apply_rollback_restored",
+                    summary: error.localizedDescription
+                )
+            } else {
+                CoreManager.shared.stopSpaceCore()
+                dataStore.proxyConfigurations = []
+                var offlineSpace = previousSpace
+                offlineSpace.proxyEnabled = false
+                spaces[index] = offlineSpace
+                save()
+                SwitchDiagnostics.shared.recordError(
+                    spaceID: previousSpace.id,
+                    category: "proxy_rollback_offline",
+                    summary: "restore failed; forced offline: \(error.localizedDescription)"
+                )
+            }
+            throw error
         }
-        let dataStore = WKWebsiteDataStore(forIdentifier: space.dataStoreID)
-        try await ProxyManager.apply(space: updated, to: dataStore)
     }
 
     /// 代理开关：关了这个空间就离线，不会直连；开了就用它配好的节点。
@@ -166,6 +220,7 @@ final class SpaceStore: ObservableObject {
 
     func switchTo(_ space: Space) {
         guard activeSpaceID != space.id else { return }
+        _ = SwitchDiagnostics.shared.beginSwitch(from: activeSpace, to: space)
         // 仅当目标空间不使用本地内核时关停内核；同用本地内核时由 startCore 判断是否热复用同一隧道。
         if !space.proxyEnabled || space.proxy.kind != .local {
             CoreManager.shared.stopSpaceCore()
@@ -212,14 +267,19 @@ final class SpaceStore: ObservableObject {
             let decoded = try JSONDecoder().decode([Space].self, from: data)
             // Legacy setupConfirmed only reflected a UI checkbox, not verified account identity.
             // Normalize it away: the Space boundary is the data store, not a cookie-presence guess.
+            var needsPortMigration = false
             spaces = decoded.map { item in
                 var normalized = item
                 normalized.setupConfirmed = true
+                if normalized.proxy.kind == .local && normalized.proxy.localPort != CoreManager.spacePort {
+                    normalized.proxy.localPort = CoreManager.spacePort
+                    needsPortMigration = true
+                }
                 return normalized
             }
             activeSpaceID = spaces.first?.id
-            // Transparent one-time migration from the previous plaintext JSON.
-            if !SecureFileStore.isEncrypted(fileURL) || decoded.contains(where: { !$0.setupConfirmed }) { save() }
+            // Transparent one-time migration from the previous plaintext JSON or legacy per-space ports.
+            if !SecureFileStore.isEncrypted(fileURL) || decoded.contains(where: { !$0.setupConfirmed }) || needsPortMigration { save() }
         } catch {
             // Never interpret corrupt/undecryptable data as an empty account list.
             // In particular, do not create a new default Space over the old file.
