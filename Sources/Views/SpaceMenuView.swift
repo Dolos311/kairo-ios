@@ -4,11 +4,13 @@ import SwiftUI
 /// 代理、订阅、安全选项都留在二级设置，不挤占 AI 聊天页面。
 struct SpaceMenuView: View {
     @EnvironmentObject private var store: SpaceStore
+    @EnvironmentObject private var browserState: BrowserState
 
     let onClose: () -> Void
     let onOpenSettings: () -> Void
     let onCreateSpace: () -> Void
     let onEditSpace: () -> Void
+    let onSecurityCheck: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -28,6 +30,31 @@ struct SpaceMenuView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+            }
+
+            if let issue = browserState.sessionIssue, let active = store.activeSpace {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label("登录或连接状态异常", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.orange)
+                    Text(issue)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                    Button("一键清理会话并重登") {
+                        Task {
+                            await store.wipeSpaceData(active)
+                            browserState.sessionIssue = nil
+                            browserState.load(urlString: active.homepageURL)
+                            onClose()
+                        }
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.red)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
             }
 
             if store.spaces.count > 1 {
@@ -64,6 +91,16 @@ struct SpaceMenuView: View {
                 onCreateSpace()
             } label: {
                 Label("新建空间", systemImage: "plus")
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                onSecurityCheck()
+            } label: {
+                Label("安全体检", systemImage: "checkmark.shield")
                     .font(.subheadline)
                     .foregroundStyle(.primary)
                     .frame(maxWidth: .infinity, alignment: .leading)
