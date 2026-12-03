@@ -22,6 +22,7 @@ struct OnboardingLoginView: View {
 
     @State private var stage: Stage = .checking
     @State private var purityReport: ProxyManager.IPPurityReport?
+    @State private var alignedSpace: Space?
     @State private var countdown: Int = 5
     @State private var checkNonce = 0
 
@@ -142,7 +143,7 @@ struct OnboardingLoginView: View {
                         .padding(.vertical, 8)
                         .background(.ultraThinMaterial)
 
-                        MuseWebView(space: draftSpace, state: browserState)
+                        MuseWebView(space: alignedSpace ?? draftSpace, state: browserState)
                             .id("\(draftSpace.id.uuidString)-\(checkNonce)")
                             .ignoresSafeArea(edges: .bottom)
                     }
@@ -280,6 +281,13 @@ struct OnboardingLoginView: View {
                 stage = .failed("实际出口地区为 \(cc)，与空间指纹时区 \(draftSpace.fingerprint.timeZoneID) 不一致，已断开不直连。")
                 return
             }
+            var workingSpace = draftSpace
+            if let realTZ = report.timeZoneID,
+               TimeZone(identifier: realTZ) != nil,
+               AIRegionPolicy.isSupportedFingerprint(timeZoneID: realTZ, locale: workingSpace.fingerprint.locale, language: workingSpace.fingerprint.language) {
+                workingSpace.fingerprint.timeZoneID = realTZ
+            }
+            alignedSpace = workingSpace
             await ContentBlocker.prepare()
             guard SingBoxConfig.blockedSuffixes.isEmpty && ContentBlocker.cachedRuleList == nil else {
                 CoreManager.shared.stopCore(for: draftSpace)
@@ -302,7 +310,7 @@ struct OnboardingLoginView: View {
     }
 
     private func commitAndSave() {
-        var finalized = draftSpace
+        var finalized = alignedSpace ?? draftSpace
         finalized.setupConfirmed = true
         finalized.pinnedExitIP = purityReport?.exitIP
         finalized.pinnedExitCountry = purityReport?.countryCode?.uppercased()
