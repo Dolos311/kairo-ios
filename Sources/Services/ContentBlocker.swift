@@ -11,36 +11,35 @@ enum ContentBlocker {
 
     private static let rulesJSON: String = {
         let trackerDomains = [
-            "google-analytics\\.com",
-            "googletagmanager\\.com",
-            "doubleclick\\.net",
-            "googlesyndication\\.com",
-            "segment\\.io",
-            "segment\\.com",
-            "mixpanel\\.com",
-            "amplitude\\.com",
-            "hotjar\\.com",
-            "clarity\\.ms",
-            "fullstory\\.com",
-            "heapanalytics\\.com",
-            "sentry\\.io",
-            "bugsnag\\.com",
-            "facebook\\.net",
-            "connect\\.facebook\\.net",
-            "analytics\\.tiktok\\.com"
+            "*google-analytics.com",
+            "*googletagmanager.com",
+            "*doubleclick.net",
+            "*googlesyndication.com",
+            "*segment.io",
+            "*segment.com",
+            "*mixpanel.com",
+            "*amplitude.com",
+            "*hotjar.com",
+            "*clarity.ms",
+            "*fullstory.com",
+            "*heapanalytics.com",
+            "*sentry.io",
+            "*bugsnag.com",
+            "*facebook.net",
+            "*analytics.tiktok.com"
         ]
-        let rules: [[String: Any]] = trackerDomains.map { domain in
+        let rules: [[String: Any]] = [
             [
                 "trigger": [
-                    "url-filter": "^https?://([^/]+\\.)?\(domain)(/|:|$)",
-                    "load-type": ["third-party"],
-                    "resource-type": ["script", "image", "raw"]
+                    "url-filter": ".*",
+                    "if-domain": trackerDomains,
+                    "load-type": ["third-party"]
                 ],
                 "action": [
                     "type": "block"
                 ]
             ]
-        }
+        ]
         guard let data = try? JSONSerialization.data(withJSONObject: rules),
               let json = String(data: data, encoding: .utf8) else {
             return "[]"
