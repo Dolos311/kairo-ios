@@ -27,6 +27,32 @@ final class BrowserState: ObservableObject {
     func goForward() { webView?.goForward() }
     func reload() { webView?.reload() }
 
+    /// 用户主动点击粘贴时读取系统剪贴板并直接填入当前网页焦点输入框，避免网页屏蔽 paste。
+    func pasteClipboardText() {
+        guard let text = UIPasteboard.general.string, !text.isEmpty,
+              let data = try? JSONSerialization.data(withJSONObject: [text]),
+              let jsonArr = String(data: data, encoding: .utf8) else { return }
+        let js = """
+        (function(){
+          var str = \(jsonArr)[0];
+          var el = document.activeElement;
+          if (!el) return;
+          if (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && /^(text|search|url|email|password|tel)$/i.test(el.type || 'text'))) {
+            var start = el.selectionStart || el.value.length;
+            var end = el.selectionEnd || el.value.length;
+            var next = el.value.slice(0, start) + str + el.value.slice(end);
+            var proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+            var setter = Object.getOwnPropertyDescriptor(proto, 'value');
+            if (setter && setter.set) { setter.set.call(el, next); } else { el.value = next; }
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+          } else if (el.isContentEditable) {
+            document.execCommand('insertText', false, str);
+          }
+        })();
+        """
+        webView?.evaluateJavaScript(js)
+    }
+
     func load(urlString raw: String) {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if !text.contains("://") { text = "https://" + text }
