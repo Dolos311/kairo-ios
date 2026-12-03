@@ -113,6 +113,8 @@ struct Space: Identifiable, Codable, Equatable {
     /// 锚定的出口 IP（用于检测机场节点后台悄悄换 IP 导致的跨区/跳变风险）。
     var pinnedExitIP: String? = nil
     var pinnedExitCountry: String? = nil
+    /// v0.7.3：最后一次成功应用的代理节点快照，确保订阅刷新或无参切换失败时也能精确回滚到旧节点。
+    var lastAppliedNode: ProxyNode? = nil
     /// 是否启用 WebKit 锁定模式（关闭 JIT 与高危 Web 特性，极致防漏洞）。
     var lockdownMode: Bool = false
     /// 是否启用 Canvas/Audio 1-bit 微扰（默认关闭以兼容 Cloudflare Turnstile；同机多空间隔离靠独立数据仓库与独立 IP）。
