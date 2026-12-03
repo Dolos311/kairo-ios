@@ -52,7 +52,7 @@ struct ContentView: View {
 
             if let space = store.activeSpace {
                 GeometryReader { geo in
-                    let maxLeft = max(0, geo.size.width - 68)
+                    let maxLeft = max(0, geo.size.width - 176)
                     let maxBottom = max(56, geo.size.height - 64)
                     let clampedX = min(max(CGFloat(orbOffsetX) + dragTranslation.width, -maxLeft), 0)
                     let clampedY = min(max(CGFloat(orbOffsetY) + dragTranslation.height, 8), maxBottom)
@@ -71,6 +71,21 @@ struct ContentView: View {
                                         Text("\(status.title)  ›")
                                     } icon: {
                                         Image(uiImage: Self.renderDotImage(color: status.color))
+                                    }
+                                }
+
+                                if browserState.canGoBack {
+                                    Section("网页导航") {
+                                        Button {
+                                            browserState.goBack()
+                                        } label: {
+                                            Label("返回上一页", systemImage: "chevron.backward")
+                                        }
+                                        Button {
+                                            browserState.load(urlString: space.homepageURL)
+                                        } label: {
+                                            Label("回到空间首页", systemImage: "house")
+                                        }
                                     }
                                 }
 
@@ -119,14 +134,24 @@ struct ContentView: View {
                                     Label("设置", systemImage: "gearshape")
                                 }
                             } label: {
-                                SpaceAvatarView(space: space, size: 30)
-                                    .frame(width: 44, height: 44)
-                                    .contentShape(Circle())
+                                HStack(spacing: 6) {
+                                    SpaceAvatarView(space: space, size: 24)
+                                    Text(space.name)
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                        .frame(maxWidth: 108, alignment: .leading)
+                                }
+                                .padding(.leading, 6)
+                                .padding(.trailing, 12)
+                                .frame(height: 38)
+                                .contentShape(Capsule())
                             }
+                            .buttonStyle(.plain)
                             .menuOrder(.fixed)
-                            .glassEffect(.regular, in: .circle)
+                            .glassEffect(.regular, in: .capsule)
                             .simultaneousGesture(
-                                DragGesture(minimumDistance: 8)
+                                DragGesture(minimumDistance: 14)
                                     .updating($dragTranslation) { value, state, _ in
                                         state = value.translation
                                     }
