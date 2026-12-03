@@ -178,6 +178,7 @@ final class CoreManager: ObservableObject {
     /// 必须是 nonisolated static：CoreManager 整个类是 @MainActor，
     /// 普通 static 属性也被隔离，SpaceValidator（非 MainActor）拿不到；
     /// 它是不可变的常量，nonisolated 是安全的。
+    nonisolated static let spacePort = 18001
     nonisolated static let testPort = 18100
     private var setupDone = false
     /// libbox 的 working 目录（<base>/Working）：两个服务的缓存文件
@@ -236,7 +237,7 @@ final class CoreManager: ObservableObject {
     /// 给一个空间启动（或重载）内核。已经启动的就重载配置——
     /// 换节点、换空间都不用重建服务。同一时间只有一个空间的服务在跑。
     func startCore(for space: Space, node: ProxyNode) async throws {
-        try await startCore(id: space.id, localPort: space.proxy.localPort ?? 18001, node: node)
+        try await startCore(id: space.id, localPort: Self.spacePort, node: node)
     }
 
     private func acquireStartCore() async {
@@ -257,6 +258,16 @@ final class CoreManager: ObservableObject {
         await acquireStartCore()
         defer { releaseStartCore() }
         try await ensureSetup()
+        // 如果当前空间内核已经在跑同一个节点且本地端口存活，直接复用热隧道与 DNS 缓存，零延迟切空间。
+        if spaceServer != nil,
+           activeSpaceParams?.node == node,
+           activeSpaceParams?.localPort == localPort,
+           await SpeedTester.tcpLatency(host: "127.0.0.1", port: localPort, timeout: 0.3) != nil {
+            spaceServerOwner = id
+            activeSpaceParams = (id: id, localPort: localPort, node: node)
+            startKeepAliveLoop(spaceID: id, localPort: localPort)
+            return
+        }
         if let testBox = testServer {
             testServer = nil
             closeService(testBox)
@@ -304,13 +315,27 @@ final class CoreManager: ObservableObject {
     }
 
     /// 判断指定空间与节点内核是否已处于在线状态，避免面板切换后重复冷启。
+    private var verifiedNodeKeys: Set<String> = []
+
+    private func nodeKey(_ node: ProxyNode) -> String {
+        "\(node.proto)|\(node.host)|\(node.port)|\(node.label)"
+    }
+
+    func markNodeVerified(_ node: ProxyNode) {
+        verifiedNodeKeys.insert(nodeKey(node))
+    }
+
+    func isNodeVerifiedInSession(_ node: ProxyNode) -> Bool {
+        verifiedNodeKeys.contains(nodeKey(node))
+    }
+
     func isCoreActive(spaceID: UUID, nodeLabel: String?) -> Bool {
         spaceServer != nil && spaceServerOwner == spaceID && activeSpaceParams?.node.label == nodeLabel
     }
 
     /// 前台恢复或长时静默后检查当前空间代理监听是否仍存活，如已被系统/NAT断开则自动重载。
     func ensureSpaceCoreAlive(for space: Space, node: ProxyNode) async {
-        let localPort = space.proxy.localPort ?? 18001
+        let localPort = Self.spacePort
         if spaceServer != nil, spaceServerOwner == space.id,
            await SpeedTester.tcpLatency(host: "127.0.0.1", port: localPort, timeout: 0.4) != nil {
             await pingProxyKeepAlive(localPort: localPort)
