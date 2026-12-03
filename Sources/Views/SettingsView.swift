@@ -1,21 +1,16 @@
 import SwiftUI
 
-/// 设置：App 的全部主功能都在这里，但不全堆在一页上。
-/// 点一行，进一个独立页面，更简便：
+/// 设置：App 的全部主功能都在这里，按模块拆成独立子页面：
 /// - 空间 → SpacesView（列表、新建、编辑）；
-/// - 代理订阅 → SubscriptionsView（导入链接、订阅列表、节点列表）。
-/// - 安全：面容 ID、断网保护。
-/// - 关于：致谢蜂窝。
-/// 设置是弹窗，不占主界面位置。
+/// - 代理订阅 → SubscriptionsView（导入链接、订阅列表、节点列表）；
+/// - 缓存管理 → StorageCacheView；
+/// - 安全 → SecuritySettingsView（面容 ID / 设备密码锁、HTTPS 升级、追踪器拦截）；
+/// - 诊断与配置备份 → DiagnosticsBackupView（脱敏诊断报告、可迁移空间备份）。
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var store: SpaceStore
     @EnvironmentObject private var subscriptionStore: SubscriptionStore
 
-    @AppStorage("faceIDLock") private var faceIDLock = false
-    @AppStorage("httpsOnly") private var httpsOnly = true
-    @State private var blockerEnabled = ContentBlocker.isEnabled
-    @State private var statusBanner: String?
     @State private var showCredits = false
 
     var body: some View {
@@ -37,42 +32,15 @@ struct SettingsView: View {
                     } label: {
                         Label("缓存管理", systemImage: "internaldrive")
                     }
-                }
-
-                // 安全
-                Section("安全") {
-                    Toggle("面容 ID 锁定", isOn: $faceIDLock)
-                    Toggle("强制防 HTTP 降级重定向", isOn: $httpsOnly)
-                    Toggle("启用轻量追踪器拦截（默认关闭）", isOn: $blockerEnabled)
-                        .onChange(of: blockerEnabled) { _, newValue in
-                            ContentBlocker.isEnabled = newValue
-                            Task {
-                                await ContentBlocker.prepare()
-                                statusBanner = newValue
-                                    ? "内容拦截已开启（\(ContentBlocker.activeRuleCount) 条规则，已自动排除 AI/登录域）"
-                                    : "内容拦截已关闭"
-                            }
-                        }
-                    Text("无代理或 IP 校验不通过时默认强制断网（绝不直连）；浏览器语言固定英文 en-US，时区按代理国家生成。")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-
-                Section("诊断与配置备份") {
-                    Button("复制空间切换脱敏诊断报告") {
-                        UIPasteboard.general.string = SwitchDiagnostics.shared.exportSanitizedReport()
-                        statusBanner = "已复制脱敏诊断报告（不含 Cookie、Token 与聊天内容）"
+                    NavigationLink {
+                        SecuritySettingsView()
+                    } label: {
+                        Label("安全", systemImage: "lock.shield")
                     }
-                    Button("复制空间配置加密前 JSON 备份") {
-                        if let data = try? SpaceBackupService.exportJSON(spaces: store.spaces),
-                           let str = String(data: data, encoding: .utf8) {
-                            UIPasteboard.general.string = str
-                            statusBanner = "已复制 \(store.spaces.count) 个空间的可迁移配置（不含网页 Cookie 与订阅密钥）"
-                        }
-                    }
-                    if let statusBanner {
-                        Text(statusBanner)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                    NavigationLink {
+                        DiagnosticsBackupView()
+                    } label: {
+                        Label("诊断与配置备份", systemImage: "stethoscope")
                     }
                 }
 
@@ -87,10 +55,9 @@ struct SettingsView: View {
                     }
                 }
 
-                // 关于
                 Section("关于") {
                     Button("致谢与参考项目") { showCredits = true }
-                    Text("Kairo v0.7.1")
+                    Text("Kairo v0.7.3")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
@@ -105,5 +72,94 @@ struct SettingsView: View {
                 CreditsView()
             }
         }
+    }
+}
+
+/// 安全设置子页面：应用锁（Fail-Closed）、HTTPS 强制升级、轻量追踪器拦截与隔离策略说明。
+private struct SecuritySettingsView: View {
+    @AppStorage("faceIDLock") private var faceIDLock = false
+    @AppStorage("httpsOnly") private var httpsOnly = true
+    @State private var blockerEnabled = ContentBlocker.isEnabled
+    @State private var statusBanner: String?
+
+    var body: some View {
+        List {
+            Section("应用访问保护") {
+                Toggle("面容 ID / 设备密码锁定", isOn: $faceIDLock)
+                Text("开启后采用 Fail-Closed 策略：后台切回自动重新锁定；若设备生物识别不可用或验证失败/取消，均保持锁定并支持设备密码回退，绝不自动放行。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+
+            Section("传输与防追踪") {
+                Toggle("强制防 HTTP 降级与子资源升级", isOn: $httpsOnly)
+                Text("覆盖主框架 http:// 跳转、fetch / XHR / WebSocket / sendBeacon 与动态 DOM 子资源升级（排除 localhost / 127.0.0.1）；WebKit 预解析器在脚本执行前发起的极早期标签请求受系统公开 API 限制无法拦截。")
+                    .font(.caption).foregroundStyle(.secondary)
+                Toggle("启用轻量追踪器拦截（默认关闭）", isOn: $blockerEnabled)
+                    .onChange(of: blockerEnabled) { _, newValue in
+                        ContentBlocker.isEnabled = newValue
+                        Task {
+                            await ContentBlocker.prepare()
+                            statusBanner = newValue
+                                ? "内容拦截已开启（\(ContentBlocker.activeRuleCount) 条规则，已自动排除 AI/登录域）"
+                                : "内容拦截已关闭"
+                        }
+                    }
+                if let statusBanner {
+                    Text(statusBanner)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Section("隔离边界说明") {
+                Text("无代理或 IP 校验不通过时默认强制断网（绝不直连）；代理节点默认严格校验证书；浏览器语言固定英文 en-US，时区按代理国家生成。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle("安全")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// 诊断与配置备份子页面：导出已深度脱敏的切换诊断报告与空间可迁移配置备份。
+private struct DiagnosticsBackupView: View {
+    @EnvironmentObject private var store: SpaceStore
+    @State private var statusBanner: String?
+
+    var body: some View {
+        List {
+            Section("诊断日志") {
+                Button("复制空间切换脱敏诊断报告") {
+                    UIPasteboard.general.string = SwitchDiagnostics.shared.exportSanitizedReport()
+                    statusBanner = "已复制脱敏诊断报告（已剥离 URL 参数、Token、API Key 与聊天内容）"
+                }
+                Text("诊断系统仅记录请求阶段耗时与状态码，严格分离 SSE / XHR / WebSocket 通道，绝不读取请求体、响应体或 Cookie。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+
+            Section("配置备份") {
+                Button("复制空间配置加密前 JSON 备份") {
+                    do {
+                        let data = try SpaceBackupService.exportJSON(spaces: store.spaces)
+                        if let str = String(data: data, encoding: .utf8) {
+                            UIPasteboard.general.string = str
+                            statusBanner = "已复制 \(store.spaces.count) 个空间的可迁移配置（不含网页 Cookie 与订阅密钥）"
+                        }
+                    } catch {
+                        statusBanner = "导出备份失败：\(error.localizedDescription)"
+                    }
+                }
+            }
+
+            if let statusBanner {
+                Section {
+                    Text(statusBanner)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .navigationTitle("诊断与配置备份")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
