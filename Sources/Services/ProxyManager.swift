@@ -706,6 +706,38 @@ struct ProxyNode: Identifiable, Codable, Equatable {
         guard let k = realityPublicKey, !k.isEmpty else { return false }
         return true
     }
+
+    /// 节点配置等价签名（覆盖 sing-box 全部连接参数并归一化默认值，忽略随机 id 与测速 latencyMs）。
+    var endpointSignature: String {
+        let normNet = network.isEmpty ? "tcp" : network.lowercased()
+        let normPath = (normNet == "ws" || normNet == "http" || normNet == "h2" || normNet == "httpupgrade")
+            ? (wsPath ?? "/")
+            : (wsPath ?? "")
+        let normSNI = (sni?.isEmpty == false ? sni! : host).lowercased()
+        let normFP = (realityPublicKey?.isEmpty == false) ? (utlsFingerprint?.isEmpty == false ? utlsFingerprint! : "chrome") : (utlsFingerprint ?? "")
+        return [
+            proto.lowercased(),
+            kind.rawValue,
+            host.lowercased(),
+            String(port),
+            username ?? "",
+            password ?? "",
+            uuid ?? "",
+            tls ? "1" : "0",
+            normNet,
+            normPath,
+            wsHost ?? "",
+            normSNI,
+            (alpn ?? []).joined(separator: ","),
+            flow ?? "",
+            cipher ?? "",
+            String(alterId),
+            skipCertVerify ? "1" : "0",
+            realityPublicKey ?? "",
+            realityShortID ?? "",
+            normFP,
+        ].joined(separator: "|")
+    }
 }
 
 /// One imported subscription. The URL is a secret.
