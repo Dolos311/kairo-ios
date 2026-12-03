@@ -557,3 +557,12 @@ API 的硬限制）；同机多空间的硬件指纹本来就是一样的，
 - 内核的流量统计（每个空间用了多少，SFI 的 CommandClient 有现成的接口）。
 - 拦截规则订阅更新：现在黑名单是写死的几十个域名，以后跟着
   AdGuard / EasyList / hagezi 的订阅更新。
+
+## v0.7.0 CoreManager 状态机与热复用
+- 状态枚举：`stopped`、`preparing`、`starting`、`running`、`reloading`、`stopping`、`failed(String)`。
+- 跨空间热复用依据 `ProxyNode.endpointSignature`（忽略随机 UUID 与测速延迟），同节点切换零冷启。
+- 切换到不同节点前自动清理 `cache-space.db`，防止旧节点 DNS 缓存污染；`proxy-dns` 配置主备 `1.1.1.1` / `1.0.0.1`。
+
+## v0.7.1 验证缓存与热复用校验
+- `CoreManager` 节点验证缓存增加 5 分钟 TTL、出口 IP 匹配与 `NWPathMonitor` 网络变化自动失效。
+- `ProxyNode.endpointSignature` 归一化 `wsPath`/`sni`/`utlsFingerprint` 默认值，确保跨订阅刷新准确热复用。
