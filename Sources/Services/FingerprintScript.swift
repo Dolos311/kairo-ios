@@ -307,7 +307,7 @@ enum FingerprintScript {
                 try {
                   var scriptURL = String(args[0] || "");
                   if (blobURLMap.has(scriptURL)) {
-                    var workerShim = "(function(){try{Object.defineProperty(self.navigator,'language',{get:function(){return " + JSON.stringify(P.language) + ";}});Object.defineProperty(self.navigator,'languages',{get:function(){return " + JSON.stringify(P.languages) + ";}});Object.defineProperty(self.navigator,'hardwareConcurrency',{get:function(){return " + JSON.stringify(P.hardwareConcurrency) + ";}});}catch(_){}})();\n";
+                    var workerShim = "(function(){try{Object.defineProperty(self.navigator,'language',{get:function(){return " + JSON.stringify(P.language) + ";}});Object.defineProperty(self.navigator,'languages',{get:function(){return " + JSON.stringify(P.languages) + ";}});Object.defineProperty(self.navigator,'hardwareConcurrency',{get:function(){return " + JSON.stringify(P.hardwareConcurrency) + ";}});}catch(_){}})();";
                     var patchedBlob = new OrigBlob([workerShim + blobURLMap.get(scriptURL)], { type: "application/javascript" });
                     var patchedURL = origCreateURL.call(URL, patchedBlob);
                     var nextArgs = Array.prototype.slice.call(args);
