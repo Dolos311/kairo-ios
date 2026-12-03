@@ -116,7 +116,7 @@ enum SpaceValidator {
         } else {
             checks.append(Check(title: "AI 首页可达", state: .ok(nil)))
         }
-        if SingBoxConfig.blockedSuffixes.isEmpty && ContentBlocker.cachedRuleList == nil {
+        if SingBoxConfig.blockedSuffixes.isEmpty && !ContentBlocker.hasAuthConflict() {
             checks.append(Check(title: "登录域名放行校验", state: .ok("无第三方拦截规则")))
         } else {
             checks.append(Check(title: "登录域名放行校验", state: .failed("检测到残留拦截规则")))
