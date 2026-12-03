@@ -108,11 +108,7 @@ struct ContentView: View {
                                             Toggle(isOn: Binding(
                                                 get: { item.id == store.activeSpaceID },
                                                 set: { _ in
-                                                    browserState.sessionIssue = nil
-                                                    browserState.blockedAI = nil
-                                                    browserState.canGoBack = false
-                                                    browserState.canGoForward = false
-                                                    browserState.urlString = item.homepageURL
+                                                    browserState.prepareForSpaceSwitch(homepageURL: item.homepageURL)
                                                     store.switchTo(item)
                                                 }
                                             )) {
