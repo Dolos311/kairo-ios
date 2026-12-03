@@ -79,5 +79,6 @@ let creditedProjects: [CreditedProject] = [
     CreditedProject(repo: "abrahamjuliot/creepjs", author: "abrahamjuliot", title: "CreepJS", whatWeBorrowed: "反指纹检测的 21 项清单（Canvas、WebGL、音频、字体、时区……），拿来验收指纹注入有没有破绽（docs/ANTIDETECT.md）；只用它官方的 GitHub Pages 测试页。", license: "MIT"),
     CreditedProject(repo: "line-inc/linebrowser", author: "line-inc", title: "Line Browser", whatWeBorrowed: "原生 Swift + WKWebView 隐私浏览：WKContentRuleList 声明式底层追踪拦截思路。", license: "MIT"),
     CreditedProject(repo: "vikrant-project/AuraBrowser", author: "vikrant-project", title: "Aura Browser", whatWeBorrowed: "iOS 原生 WebKit 规则编译与防追踪结构参考（ContentBlocker）。", license: "MIT"),
+    CreditedProject(repo: "sihuangtech/ip-purity-checker", author: "sihuangtech", title: "IPurity", whatWeBorrowed: "0–100 可解释 IP 纯净度评分与代理/机房风险分级思路（ProxyManager.IPPurityReport）。", license: "MIT"),
     CreditedProject(repo: "fingerprintjs/fingerprintjs", author: "fingerprintjs", title: "FingerprintJS", whatWeBorrowed: "浏览器指纹信号全清单，逐项核对指纹注入覆盖了哪些、漏了哪些（docs/ANTIDETECT.md）。", license: "MIT"),
 ]
