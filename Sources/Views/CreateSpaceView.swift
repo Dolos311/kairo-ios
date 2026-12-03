@@ -371,9 +371,9 @@ struct CreateSpaceView: View {
 
     private func fingerprintSummary(_ fp: FingerprintProfile) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("机型：\(fp.deviceName)").font(.body)
+            Text("机型：\(fp.deviceName) · \(fp.iosVersionLabel)").font(.body)
             Text("语言：\(fp.language) · 时区：\(fp.timeZoneID)").font(.footnote).foregroundStyle(.secondary)
-            Text("屏幕：\(fp.screenWidth)×\(fp.screenHeight) @\(fp.devicePixelRatio)x · 核心：\(fp.hardwareConcurrency) · 内存：\(fp.deviceMemoryGB) GB").font(.footnote).foregroundStyle(.secondary)
+            Text("屏幕：\(fp.screenWidth)×\(fp.screenHeight) @\(Int(fp.devicePixelRatio))x · 色深：\(fp.colorDepth)-bit · 核心：\(fp.hardwareConcurrency)").font(.footnote).foregroundStyle(.secondary)
             Text("WebGL：Apple GPU · WebRTC：已屏蔽").font(.footnote).foregroundStyle(.secondary)
         }
         .padding(.vertical, 4)
@@ -397,9 +397,17 @@ struct CreateSpaceView: View {
 
     private func generateFingerprint(for targetRegion: ProxyRegion) {
         let size = (UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.screen.bounds.size) ?? CGSize(width: 393, height: 852)
-        fingerprint = FingerprintProfile.random(
+        let prev = fingerprint
+        var candidate = FingerprintProfile.random(
             region: targetRegion,
             screenSize: (width: Int(size.width), height: Int(size.height)))
+        for _ in 0..<5 {
+            if candidate != prev { break }
+            candidate = FingerprintProfile.random(
+                region: targetRegion,
+                screenSize: (width: Int(size.width), height: Int(size.height)))
+        }
+        fingerprint = candidate
     }
 
     private func prefill() {
