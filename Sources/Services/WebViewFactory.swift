@@ -88,19 +88,6 @@ enum WebViewFactory {
                 })();
                 """,
             injectionTime: .atDocumentStart, forMainFrameOnly: false))
-        controller.addUserScript(WKUserScript(
-            source: """
-                (function(){
-                  try {
-                    var r = document.createElement('meta');
-                    r.setAttribute('name', 'referrer');
-                    r.setAttribute('content', 'strict-origin-when-cross-origin');
-                    var h = document.head || document.documentElement;
-                    if (h) { h.insertBefore(r, h.firstChild); }
-                  } catch (_) {}
-                })();
-                """,
-            injectionTime: .atDocumentStart, forMainFrameOnly: false))
         // 再加一道：<meta http-equiv="x-dns-prefetch-control" content="off">
         // 告诉浏览器根本不要预取 DNS（Chrome / Firefox 的标准开关，
         // WebKit 也认）。只删 link 标签不够——WebKit 在解析 <head>
@@ -114,13 +101,17 @@ enum WebViewFactory {
         controller.addUserScript(WKUserScript(
             source: """
                 (function(){
-                  try {
-                    var m = document.createElement('meta');
-                    m.setAttribute('http-equiv', 'x-dns-prefetch-control');
-                    m.setAttribute('content', 'off');
-                    var h = document.head || document.documentElement;
-                    if (h) { h.insertBefore(m, h.firstChild); }
-                  } catch (_) {}
+                  function addDnsOff(){
+                    try {
+                      if (!document.head || document.querySelector('meta[http-equiv="x-dns-prefetch-control"]')) { return; }
+                      var m = document.createElement('meta');
+                      m.setAttribute('http-equiv', 'x-dns-prefetch-control');
+                      m.setAttribute('content', 'off');
+                      document.head.appendChild(m);
+                    } catch (_) {}
+                  }
+                  if (document.head) { addDnsOff(); }
+                  else if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', addDnsOff, { once: true }); }
                 })();
                 """,
             injectionTime: .atDocumentStart, forMainFrameOnly: false))
