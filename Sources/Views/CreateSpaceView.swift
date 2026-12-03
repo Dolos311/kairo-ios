@@ -183,7 +183,7 @@ struct CreateSpaceView: View {
                     DisclosureGroup("高级安全") {
                         Toggle("WebKit 锁定模式（禁用 JIT 与高危特性）", isOn: $lockdownMode)
                         Toggle("Canvas / Audio 轻度微扰", isOn: $canvasFarbling)
-                        Text("锁定模式适合极高安全需求；Canvas 微扰默认关闭以保持真机一致性，避免触发 Cloudflare 反复人机验证。")
+                        Text("锁定模式适合极高安全需求；零噪点原生指纹默认开启（Canvas 微扰默认关闭，参考 Camoufox），避免触发 Cloudflare 反复人机验证。")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
@@ -195,6 +195,14 @@ struct CreateSpaceView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     } else {
                         ForEach(subscriptionStore.subscriptions) { sub in
+                            let availableNodes = sub.nodes
+                                .filter { AIRegionPolicy.isSupported(countryCode: $0.country) }
+                                .sorted { a, b in
+                                    let la: Int = { if case .ms(let v) = speedTestStore.result(for: a.id) { return v }; return Int.max }()
+                                    let lb: Int = { if case .ms(let v) = speedTestStore.result(for: b.id) { return v }; return Int.max }()
+                                    return la < lb
+                                }
+                            let blockedNodes = sub.nodes.filter { !AIRegionPolicy.isSupported(countryCode: $0.country) }
                             DisclosureGroup(isExpanded: Binding(
                                 get: { expandedSubscriptionIDs.contains(sub.id) },
                                 set: { isOpen in
@@ -202,10 +210,8 @@ struct CreateSpaceView: View {
                                     else { expandedSubscriptionIDs.remove(sub.id) }
                                 }
                             )) {
-                                ForEach(sub.nodes) { node in
-                                    let regionSupported = AIRegionPolicy.isSupported(countryCode: node.country)
+                                ForEach(availableNodes) { node in
                                     Button {
-                                        guard regionSupported else { return }
                                         selectedSubscriptionID = sub.id
                                         selectedNodeID = node.id
                                         if !isEdit, let matched = ProxyRegion.from(countryCode: node.country) {
@@ -216,22 +222,16 @@ struct CreateSpaceView: View {
                                             VStack(alignment: .leading, spacing: 2) {
                                                 Text(node.label)
                                                     .lineLimit(1)
-                                                    .foregroundStyle(regionSupported ? .primary : .secondary)
+                                                    .foregroundStyle(.primary)
                                                 Text("\(node.proto.uppercased()) · \(node.host):\(node.port)")
                                                     .font(.caption).foregroundStyle(.secondary)
-                                                if !regionSupported {
-                                                    Text("AI 不支持该地区（\(node.country ?? "受限")），已禁用")
-                                                        .font(.caption).foregroundStyle(.red)
-                                                } else {
-                                                    if let sharedOwner = store.spaces.first(where: {
-                                                        $0.id != existing?.id && $0.proxy.nodeLabel == node.label
-                                                    }) {
-                                                        Text("已被「\(sharedOwner.name)」使用，建议一空间一节点")
-                                                            .font(.caption).foregroundStyle(.orange)
-                                                    }
-                                                    // 测速结果：失败要写原因，不能只写“超时”。
-                                                    nodeLatencyView(for: node)
+                                                if let sharedOwner = store.spaces.first(where: {
+                                                    $0.id != existing?.id && $0.proxy.nodeLabel == node.label
+                                                }) {
+                                                    Text("已被「\(sharedOwner.name)」使用，建议一空间一节点")
+                                                        .font(.caption).foregroundStyle(.orange)
                                                 }
+                                                nodeLatencyView(for: node)
                                             }
                                             Spacer()
                                             if selectedNodeID == node.id {
@@ -240,22 +240,34 @@ struct CreateSpaceView: View {
                                         }
                                     }
                                     .buttonStyle(.plain)
-                                    .disabled(!regionSupported)
-                                    // 长按测速：和菜单、订阅列表里一样。
                                     .contextMenu {
                                         Button("测速") {
                                             Task { await speedTestStore.test(node: node) }
                                         }
                                     }
                                 }
+                                if !blockedNodes.isEmpty {
+                                    DisclosureGroup("受限地区不可用（\(blockedNodes.count) 个）") {
+                                        ForEach(blockedNodes) { node in
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(node.label)
+                                                    .lineLimit(1)
+                                                    .foregroundStyle(.secondary)
+                                                Text("AI 不支持该地区（\(node.country ?? "受限")），已禁用")
+                                                    .font(.caption).foregroundStyle(.red)
+                                            }
+                                        }
+                                    }
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                }
                             } label: {
-                                Text("\(sub.name)（\(sub.nodes.count) 个节点）")
+                                Text("\(sub.name)（AI 可用 \(availableNodes.count) / 共 \(sub.nodes.count) 个）")
                                     .font(.caption).fontWeight(.semibold)
                                     .foregroundStyle(.secondary)
-                                    // 长按订阅测全部节点，不用一个一个点。
                                     .contextMenu {
-                                        Button("测速全部节点") {
-                                            Task { await speedTestStore.testAll(nodes: sub.nodes) }
+                                        Button("测速 AI 可用节点") {
+                                            Task { await speedTestStore.testAll(nodes: availableNodes) }
                                         }
                                     }
                             }
