@@ -348,7 +348,24 @@ struct SecurityCheckView: View {
                     metricRow(title: "指纹模式", value: currentSpace.canvasFarbling ? "1-bit 微扰模式" : "零噪点原生模式")
                     metricRow(title: "时区 / 语言", value: "\(currentSpace.fingerprint.timeZoneID) · \(currentSpace.fingerprint.language)")
                     metricRow(title: "泄漏防护", value: "WebRTC / WebAuthn / GPS / EXIF / Referer / Ping")
-                    metricRow(title: "底层拦截", value: ContentBlocker.cachedRuleList != nil ? "WKContentRuleList 已启用" : "未就绪")
+                    metricRow(title: "底层拦截", value: ContentBlocker.isEnabled ? "已启用（\(ContentBlocker.activeRuleCount) 条）" : "默认关闭（防误伤）")
+                    if let host = URL(string: currentSpace.homepageURL)?.host, ContentBlocker.isEnabled {
+                        Toggle("当前站点临时放行（\(host)）", isOn: Binding(
+                            get: { ContentBlocker.isHostAllowlisted(host) },
+                            set: { _ in
+                                ContentBlocker.toggleTemporaryBypass(for: host)
+                                Task { await ContentBlocker.prepare() }
+                            }
+                        ))
+                        .font(.footnote)
+                    }
+                    if let last = SwitchDiagnostics.shared.switches.last(where: { $0.toSpaceID == currentSpace.id }) {
+                        metricRow(title: "最近切换内核", value: last.coreReused ? "热复用（:\(last.coreListeningPort ?? CoreManager.spacePort)）" : "新启/重载（:\(last.coreListeningPort ?? CoreManager.spacePort)）")
+                        if let hdrMs = last.firstChatHeadersDurationMs {
+                            let sseStr = last.firstSSETotalDurationMs.map { " / 流完成 \($0) ms" } ?? ""
+                            metricRow(title: "首次聊天传输", value: "\(last.firstChatTransport ?? "fetch") 响应头 \(hdrMs) ms\(sseStr)")
+                        }
+                    }
 
                     if let runtimeSelfCheck {
                         Text(runtimeSelfCheck)
@@ -357,10 +374,18 @@ struct SecurityCheckView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.top, 4)
                     }
-                    Button("运行页面指纹自检") {
-                        Task { await runLiveSelfCheck() }
+                    HStack(spacing: 12) {
+                        Button("运行页面指纹自检") {
+                            Task { await runLiveSelfCheck() }
+                        }
+                        .font(.footnote.weight(.medium))
+                        Spacer()
+                        Button("复制脱敏诊断报告") {
+                            UIPasteboard.general.string = SwitchDiagnostics.shared.exportSanitizedReport()
+                            runtimeSelfCheck = "已复制最近 \(SwitchDiagnostics.shared.switches.count) 次空间切换脱敏诊断报告到剪贴板。"
+                        }
+                        .font(.footnote)
                     }
-                    .font(.footnote.weight(.medium))
                     .padding(.top, 4)
                 }
                 .padding(.top, 8)
@@ -502,8 +527,13 @@ struct SecurityCheckView: View {
     private func switchNode(_ node: ProxyNode, subscriptionID: UUID) async {
         switchingNode = true
         switchError = nil
+        let prevNode: ProxyNode? = {
+            guard let oldSubID = UUID(uuidString: currentSpace.proxy.subscriptionID ?? ""),
+                  let oldLabel = currentSpace.proxy.nodeLabel else { return nil }
+            return subscriptionStore.node(subscriptionID: oldSubID, label: oldLabel)
+        }()
         do {
-            try await store.applyProxy(node: node, subscriptionID: subscriptionID, to: currentSpace)
+            try await store.applyProxy(node: node, subscriptionID: subscriptionID, to: currentSpace, previousNode: prevNode)
             browserState.reload()
             await runCheck()
         } catch {
@@ -517,31 +547,18 @@ struct SecurityCheckView: View {
             runtimeSelfCheck = "当前网页尚未挂载，请先完成代理连接。"
             return
         }
-        let js = """
-        (function(){
-          var protoThrows = false;
-          try { var _ = Navigator.prototype.userAgent; } catch (e) { protoThrows = (e instanceof TypeError); }
-          var dtfOk = (Intl.DateTimeFormat.prototype.constructor === Intl.DateTimeFormat);
-          var blobOk = (Blob.prototype.constructor === Blob);
-          var noLeakMarkers = !("__kairoExifStripper" in window) && (navigator.webdriver === undefined);
-          return JSON.stringify({
-            lang: navigator.language,
-            tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
-            protoThrows: protoThrows,
-            dtfOk: dtfOk,
-            blobOk: blobOk,
-            noLeakMarkers: noLeakMarkers,
-            webrtc: typeof window.RTCPeerConnection,
-            webtransport: typeof window.WebTransport,
-            battery: typeof navigator.getBattery
-          });
-        })();
-        """
-        let blockedHostsCheck = !SingBoxConfig.blockedSuffixes.isEmpty || ContentBlocker.cachedRuleList != nil
+        let js = FingerprintAudit.liveSelfCheckScriptSource()
+        let blockedHostsCheck = !SingBoxConfig.blockedSuffixes.isEmpty || ContentBlocker.hasAuthConflict()
         do {
             if let raw = try await webView.evaluateJavaScript(js) as? String {
+                let mismatches = FingerprintAudit.compare(jsonString: raw, expected: currentSpace.fingerprint)
                 let routeStatus = blockedHostsCheck ? "路由校验异常：存在误拦域名" : "路由放行校验通过"
-                runtimeSelfCheck = "\(routeStatus) · \(raw)"
+                if mismatches.isEmpty {
+                    runtimeSelfCheck = "\(routeStatus) · 指纹预期与页面实际完全一致（Worker/TLS 属系统边界）"
+                } else {
+                    let details = mismatches.map { "\($0.field): 预期 \($0.expected) / 实际 \($0.actual)" }.joined(separator: "；")
+                    runtimeSelfCheck = "\(routeStatus) · 发现 \(mismatches.count) 项差异：\(details)"
+                }
             }
         } catch {
             runtimeSelfCheck = "自检读取失败：\(error.localizedDescription)"
