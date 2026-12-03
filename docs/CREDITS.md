@@ -66,6 +66,8 @@ App 内：设置 → 关于 → 致谢与参考项目（Apple Watch 式蜂窝，
 | Tangram | sonnyp | GPL-3.0 | “保存并进入”的做法：没有主页浏览器，新建空间保存完直接进这个空间自己的浏览器，主页只用来切换空间 |
 | CreepJS | abrahamjuliot | MIT | 反指纹检测的 21 项清单（Canvas、WebGL、音频、字体、时区……），拿来验收指纹注入有没有破绽（docs/ANTIDETECT.md）；只用它官方的 GitHub Pages 测试页 |
 | FingerprintJS | fingerprintjs | MIT | 浏览器指纹信号全清单，逐项核对指纹注入覆盖了哪些、漏了哪些（docs/ANTIDETECT.md） |
+| Exif-Stripper | mshibl | MIT | 上传图片前本地 Canvas 重绘脱敏思路，剥离照片 EXIF 设备型号与 GPS 位置信息 |
+| Endless | jcs | BSD | iOS WebKit 强制 HTTPS 与防明文 HTTP 重定向降级保护思路 |
 
 ## 蜂窝布局算法与性能
 
