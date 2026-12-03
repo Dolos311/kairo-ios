@@ -182,7 +182,8 @@ struct FingerprintProfile: Codable, Equatable {
     var deviceMemoryGB: Int
     var webRTCBlocked: Bool   // true: never leak a local IP
     var maxTouchPoints: Int = 5   // iPhone 一律 5 点触控
-    var colorDepth: Int = 24      // iPhone 屏幕色深一律 24
+    var colorDepth: Int = 24      // iPhone 屏幕色深（24 / 30 bit）
+    var deviceLabel: String? = nil
 
     static func defaultEnglish() -> FingerprintProfile {
         FingerprintProfile(
@@ -298,13 +299,23 @@ struct FingerprintProfile: Codable, Equatable {
             deviceMemoryGB: arch.memoryGB,
             webRTCBlocked: true,
             maxTouchPoints: 5,
-            colorDepth: arch.colorDepth
+            colorDepth: arch.colorDepth,
+            deviceLabel: arch.device
         )
     }
 
     /// 随机指纹用的机型名（只给界面显示，不参与指纹计算）。
     /// 创建时把机型名也记下来，用户在空间详情里能看到。
+    var iosVersionLabel: String {
+        if let range = userAgent.range(of: #"CPU iPhone OS ([0-9_]+)"#, options: .regularExpression) {
+            let token = String(userAgent[range]).replacingOccurrences(of: "CPU iPhone OS ", with: "")
+            return "iOS " + token.replacingOccurrences(of: "_", with: ".")
+        }
+        return "iOS"
+    }
+
     var deviceName: String {
+        if let deviceLabel, !deviceLabel.isEmpty { return deviceLabel }
         switch (screenWidth, screenHeight, deviceMemoryGB) {
         case (440, 956, 12): return "iPhone 17 Pro Max"
         case (440, 956, _): return "iPhone 16 Pro Max"
