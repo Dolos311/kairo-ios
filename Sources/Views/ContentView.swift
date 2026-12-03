@@ -74,14 +74,6 @@ struct ContentView: View {
                                     }
                                 }
 
-                                if UIPasteboard.general.hasStrings {
-                                    Button {
-                                        browserState.pasteClipboardText()
-                                    } label: {
-                                        Label("粘贴剪贴板文本", systemImage: "doc.on.clipboard")
-                                    }
-                                }
-
                                 if browserState.canGoBack {
                                     Section("网页导航") {
                                         Button {
