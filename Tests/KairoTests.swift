@@ -571,6 +571,29 @@ final class KairoTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: fileURL), originalCiphertext)
     }
 
+    func testSpaceStoreRestoresLastUsedSpaceOnRelaunch() {
+        var persisted: Data?
+        let dummyURL = FileManager.default.temporaryDirectory.appendingPathComponent("v073_relaunch_\(UUID().uuidString).json")
+        let store1 = SpaceStore(
+            fileURL: dummyURL,
+            writeHandler: { data, _ in persisted = data },
+            readHandler: { _ in persisted }
+        )
+        store1.createSpace(name: "S1", emoji: "1️⃣", fingerprint: .defaultEnglish(), proxy: .none, ai: .muse)
+        store1.createSpace(name: "S2", emoji: "2️⃣", fingerprint: .defaultEnglish(), proxy: .none, ai: .chatgpt)
+        store1.createSpace(name: "S3", emoji: "3️⃣", fingerprint: .defaultEnglish(), proxy: .none, ai: .claude)
+        let space2 = store1.spaces[1]
+        store1.switchTo(space2)
+        XCTAssertEqual(store1.activeSpaceID, space2.id)
+
+        let relaunched = SpaceStore(
+            fileURL: dummyURL,
+            writeHandler: { data, _ in persisted = data },
+            readHandler: { _ in persisted }
+        )
+        XCTAssertEqual(relaunched.activeSpaceID, space2.id)
+    }
+
     func testSwitchDiagnosticsSeparatesFetchFromSSEAndTracksWebSocketOpenDuration() {
         SwitchDiagnostics.shared.clear()
         let spaceA = Space(name: "A", emoji: "1️⃣")
