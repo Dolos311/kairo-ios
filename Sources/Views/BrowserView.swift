@@ -445,14 +445,14 @@ struct MuseWebView: UIViewRepresentable {
 
         private var activeDownloads: [ObjectIdentifier: URL] = [:]
 
-        func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
+        func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String) async -> URL? {
             let safeName = (suggestedFilename.isEmpty ? "download" : suggestedFilename)
                 .replacingOccurrences(of: "/", with: "_")
             let dir = FileManager.default.temporaryDirectory.appendingPathComponent("KairoDownloads", isDirectory: true)
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let dest = dir.appendingPathComponent("\(UUID().uuidString.prefix(6))-\(safeName)")
             activeDownloads[ObjectIdentifier(download)] = dest
-            completionHandler(dest)
+            return dest
         }
 
         func downloadDidFinish(_ download: WKDownload) {
