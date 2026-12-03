@@ -46,7 +46,7 @@ enum SingBoxConfig {
     static let blockedSuffixes: [String] = [
         "doubleclick.net", "googlesyndication.com", "google-analytics.com",
         "googletagmanager.com", "googleadservices.com", "adservice.google.com",
-        "facebook.net", "connect.facebook.net", "analytics.twitter.com",
+        "analytics.twitter.com",
         "ads.yahoo.com", "adsystem.com", "amazon-adsystem.com",
         "scorecardresearch.com", "hotjar.com", "mixpanel.com", "segment.io",
         "amplitude.com", "branch.io", "appsflyer.com", "adjust.com",
