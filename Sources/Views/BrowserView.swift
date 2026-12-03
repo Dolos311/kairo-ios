@@ -44,6 +44,7 @@ struct BrowserView: View {
     /// 协议节点要先起内核，才能找到节点配置。
     @EnvironmentObject private var subscriptionStore: SubscriptionStore
     @EnvironmentObject private var store: SpaceStore
+    @EnvironmentObject private var speedTestStore: SpeedTestStore
     @Environment(\.scenePhase) private var scenePhase
     @State private var proxyReady = false
     @State private var loadError: String?
@@ -76,7 +77,7 @@ struct BrowserView: View {
                     Text("原锚定 IP：\(drift.oldIP)\n当前出口 IP：\(drift.newIP)\n\n节点在后台切换了出口 IP（或你更换了节点）。继续使用将更新锚定 IP；若担心风控，建议换回原节点。")
                 } actions: {
                     Button("继续并使用新 IP") {
-                        store.updatePinnedExitIP(drift.newIP, for: space.id)
+                        store.updatePinnedExitIP(drift.newIP, countryCode: nil, for: space.id)
                         driftedIP = nil
                         proxyReady = true
                     }
@@ -133,12 +134,19 @@ struct BrowserView: View {
                     if let oldIP = space.pinnedExitIP, !oldIP.isEmpty, oldIP != currentIP {
                         driftedIP = (oldIP: oldIP, newIP: currentIP)
                         return
-                    } else if space.pinnedExitIP == nil {
-                        store.updatePinnedExitIP(currentIP, for: space.id)
+                    } else {
+                        store.updatePinnedExitIP(currentIP, countryCode: purity.countryCode, for: space.id)
                     }
                 }
                 CrashTrace.log("BrowserView.task proxyReady=true")
                 proxyReady = true
+                // 自动触发一次实时测速，确保菜单绿点旁立即显示真实 ms 延迟
+                if space.proxy.kind == .local,
+                   let subID = UUID(uuidString: space.proxy.subscriptionID ?? ""),
+                   let label = space.proxy.nodeLabel,
+                   let node = subscriptionStore.node(subscriptionID: subID, label: label) {
+                    Task { await speedTestStore.test(node: node) }
+                }
             } catch {
                 // 失败要写原因：内核哪一步失败、节点为什么不通，
                 // 都在 error 里，别只写一句“代理没准备好”。
