@@ -212,3 +212,7 @@ FingerprintJS（fingerprintjs/fingerprintjs）是攻击者的视角——
 | hdr | 未做 |
 | color_gamut | 未做 |
 | date_time_locale | 已覆盖（Intl locale 按语言） |
+
+## v0.7.0 指纹能力边界诚实声明
+- 可靠控制：`customUserAgent`、主文档与子帧 `Navigator`/`Screen`/`Date`/`Intl`/`WebGL`、WebRTC/WebTransport/WebAuthn 阻断、可选 `WKContentRuleList`。
+- 系统硬边界：`Worker`/`SharedWorker`/`ServiceWorker` 线程无法由公开 `WKWebView` API 注入 `WKUserScript`；子资源 HTTP `Accept-Language` 与底层 TLS 指纹由 WebKit 原生决定。
