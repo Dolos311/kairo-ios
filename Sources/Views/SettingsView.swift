@@ -14,6 +14,8 @@ struct SettingsView: View {
 
     @AppStorage("faceIDLock") private var faceIDLock = false
     @AppStorage("httpsOnly") private var httpsOnly = true
+    @State private var blockerEnabled = ContentBlocker.isEnabled
+    @State private var statusBanner: String?
     @State private var showCredits = false
 
     var body: some View {
@@ -41,8 +43,37 @@ struct SettingsView: View {
                 Section("安全") {
                     Toggle("面容 ID 锁定", isOn: $faceIDLock)
                     Toggle("强制防 HTTP 降级重定向", isOn: $httpsOnly)
+                    Toggle("启用轻量追踪器拦截（默认关闭）", isOn: $blockerEnabled)
+                        .onChange(of: blockerEnabled) { _, newValue in
+                            ContentBlocker.isEnabled = newValue
+                            Task {
+                                await ContentBlocker.prepare()
+                                statusBanner = newValue
+                                    ? "内容拦截已开启（\(ContentBlocker.activeRuleCount) 条规则，已自动排除 AI/登录域）"
+                                    : "内容拦截已关闭"
+                            }
+                        }
                     Text("无代理或 IP 校验不通过时默认强制断网（绝不直连）；浏览器语言固定英文 en-US，时区按代理国家生成。")
                         .font(.footnote).foregroundStyle(.secondary)
+                }
+
+                Section("诊断与配置备份") {
+                    Button("复制空间切换脱敏诊断报告") {
+                        UIPasteboard.general.string = SwitchDiagnostics.shared.exportSanitizedReport()
+                        statusBanner = "已复制脱敏诊断报告（不含 Cookie、Token 与聊天内容）"
+                    }
+                    Button("复制空间配置加密前 JSON 备份") {
+                        if let data = try? SpaceBackupService.exportJSON(spaces: store.spaces),
+                           let str = String(data: data, encoding: .utf8) {
+                            UIPasteboard.general.string = str
+                            statusBanner = "已复制 \(store.spaces.count) 个空间的可迁移配置（不含网页 Cookie 与订阅密钥）"
+                        }
+                    }
+                    if let statusBanner {
+                        Text(statusBanner)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
 
                 // 只有本地安全存储出现问题时才显示，不增加日常界面负担。
@@ -59,7 +90,7 @@ struct SettingsView: View {
                 // 关于
                 Section("关于") {
                     Button("致谢与参考项目") { showCredits = true }
-                    Text("Kairo v0.6.9")
+                    Text("Kairo v0.7.1")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
