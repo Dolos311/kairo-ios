@@ -449,30 +449,6 @@ enum ProxyManager {
                                city: city, asnOrg: nil, isProxyOrHosting: isProxy, isTor: false)
     }
 
-    /// 通过空间代理查询实际出口 IP 与国家代码（用于拦截受限地区与检测出口 IP 跳变）。
-    static func verifyExitInfo(proxy: ProxyConfig) async -> (country: String?, ip: String?) {
-        guard let configs = try? proxyConfigurations(for: proxy),
-              let url = URL(string: "https://1.1.1.1/cdn-cgi/trace") else { return (nil, nil) }
-        let sessionConfig = URLSessionConfiguration.ephemeral
-        sessionConfig.proxyConfigurations = configs
-        sessionConfig.timeoutIntervalForRequest = 6
-        let session = URLSession(configuration: sessionConfig)
-        guard let (data, response) = try? await session.data(from: url),
-              (response as? HTTPURLResponse)?.statusCode == 200,
-              let text = String(data: data, encoding: .utf8) else { return (nil, nil) }
-        var loc: String?
-        var ip: String?
-        for line in text.components(separatedBy: .newlines) {
-            if line.hasPrefix("loc=") {
-                let v = String(line.dropFirst(4)).trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-                if !v.isEmpty { loc = v }
-            } else if line.hasPrefix("ip=") {
-                let v = String(line.dropFirst(3)).trimmingCharacters(in: .whitespacesAndNewlines)
-                if !v.isEmpty { ip = v }
-            }
-        }
-        return (loc, ip)
-    }
 
     static func describeURLError(_ error: Error) -> String {
         guard let urlError = error as? URLError else { return error.localizedDescription }
@@ -487,20 +463,6 @@ enum ProxyManager {
         }
     }
 
-    // MARK: - Pinned node per Space (ldjx7 pool logic, simplified)
-
-    /// Pin one node per Space by hashing the Space id. The pin only moves
-    /// after 2 consecutive failures, then the failed node cools down 60s.
-    /// A node that hops on every failure changes the egress IP mid-session.
-    static func pinnedNode(for space: Space, from nodes: [ProxyNode]) -> ProxyNode? {
-        guard !nodes.isEmpty else { return nil }
-        var hash: UInt64 = 14695981039346656037
-        for byte in space.id.uuidString.utf8 {
-            hash ^= UInt64(byte)
-            hash = hash &* 1099511628211
-        }
-        return nodes[Int(hash % UInt64(nodes.count))]
-    }
 
     // MARK: - Subscription import
 
