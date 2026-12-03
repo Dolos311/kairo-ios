@@ -34,6 +34,12 @@ struct SpacesView: View {
                 }
                 .buttonStyle(.plain)
             }
+            .onDelete { offsets in
+                for index in offsets {
+                    let target = store.spaces[index]
+                    store.deleteSpace(target)
+                }
+            }
             Button { createSpace = true } label: {
                 Label("新建空间", systemImage: "plus.circle")
             }
