@@ -237,6 +237,88 @@ enum FingerprintScript {
               return hh2 + ":" + parts2.minute + ":" + parts2.second + " " + gmtString(this);
             } catch (e) { return orig.apply(this, args); }
           });
+          spoofMethod(Date.prototype, "toDateString", function(orig, args) {
+            try {
+              var parts3 = datePartsInZone(this);
+              return parts3.weekday + " " + parts3.month + " " + parts3.day + " " + parts3.year;
+            } catch (e) { return orig.apply(this, args); }
+          });
+          spoofMethod(Date.prototype, "toLocaleDateString", function(orig, args) {
+            try {
+              var locales = args[0] || P.language;
+              var opts = args[1] ? Object.assign({}, args[1]) : {};
+              if (opts.timeZone === undefined) { opts.timeZone = P.timeZone; }
+              return new Intl.DateTimeFormat(locales, opts).format(this);
+            } catch (e) { return orig.apply(this, args); }
+          });
+          spoofMethod(Date.prototype, "toLocaleTimeString", function(orig, args) {
+            try {
+              var locales = args[0] || P.language;
+              var opts = args[1] ? Object.assign({}, args[1]) : { hour: "2-digit", minute: "2-digit", second: "2-digit" };
+              if (opts.timeZone === undefined) { opts.timeZone = P.timeZone; }
+              return new Intl.DateTimeFormat(locales, opts).format(this);
+            } catch (e) { return orig.apply(this, args); }
+          });
+        } catch (e) {}
+        // ---- speechSynthesis.getVoices：过滤非英文/中文暴露语音包（voidex / ShardBrowser 思路） ----
+        try {
+          if (typeof SpeechSynthesis !== "undefined" && SpeechSynthesis.prototype.getVoices) {
+            spoofMethod(SpeechSynthesis.prototype, "getVoices", function(orig, args) {
+              var list = orig.apply(this, args) || [];
+              var langPrefix = String(P.language || "en").split("-")[0].toLowerCase();
+              return Array.prototype.filter.call(list, function(v) {
+                return v && v.lang && v.lang.toLowerCase().indexOf(langPrefix) === 0;
+              });
+            });
+          }
+        } catch (e) {}
+        // ---- 同源内联 Worker 同步（masque / CthulhuJs 思路）：拦截 Blob Worker 前置注入语言与时区上下文 ----
+        try {
+          if (typeof window.Worker === "function" && typeof Blob === "function" && URL && URL.createObjectURL) {
+            var blobContents = new WeakMap();
+            var OrigBlob = Blob;
+            window.Blob = new Proxy(OrigBlob, {
+              construct: function(target, args, newTarget) {
+                var instance = Reflect.construct(target, args, newTarget);
+                try {
+                  if (args && Array.isArray(args[0]) && args[1] && String(args[1].type || "").indexOf("javascript") !== -1) {
+                    blobContents.set(instance, args[0].join(""));
+                  }
+                } catch (_) {}
+                return instance;
+              }
+            });
+            var blobURLMap = new Map();
+            var origCreateURL = URL.createObjectURL;
+            URL.createObjectURL = new Proxy(origCreateURL, {
+              apply: function(target, thisArg, args) {
+                var u = Reflect.apply(target, thisArg, args);
+                try {
+                  if (args[0] && blobContents.has(args[0])) {
+                    blobURLMap.set(u, blobContents.get(args[0]));
+                  }
+                } catch (_) {}
+                return u;
+              }
+            });
+            var OrigWorker = window.Worker;
+            window.Worker = new Proxy(OrigWorker, {
+              construct: function(target, args, newTarget) {
+                try {
+                  var scriptURL = String(args[0] || "");
+                  if (blobURLMap.has(scriptURL)) {
+                    var workerShim = "(function(){try{Object.defineProperty(self.navigator,'language',{get:function(){return " + JSON.stringify(P.language) + ";}});Object.defineProperty(self.navigator,'languages',{get:function(){return " + JSON.stringify(P.languages) + ";}});Object.defineProperty(self.navigator,'hardwareConcurrency',{get:function(){return " + JSON.stringify(P.hardwareConcurrency) + ";}});}catch(_){}})();\n";
+                    var patchedBlob = new OrigBlob([workerShim + blobURLMap.get(scriptURL)], { type: "application/javascript" });
+                    var patchedURL = origCreateURL.call(URL, patchedBlob);
+                    var nextArgs = Array.prototype.slice.call(args);
+                    nextArgs[0] = patchedURL;
+                    return Reflect.construct(target, nextArgs, newTarget);
+                  }
+                } catch (_) {}
+                return Reflect.construct(target, args, newTarget);
+              }
+            });
+          }
         } catch (e) {}
         // ---- Intl：默认语言和时区都按固定指纹走 ----
         // 没指定时区就按固定时区格式化；resolvedOptions 报出来的
