@@ -92,6 +92,9 @@ final class CoreManager: ObservableObject {
     /// 测速专用服务：所有协议节点共用，固定 18100 端口，
     /// 测哪个节点就重载哪个节点的配置。测速一个一个来，不并行。
     private var testServer: ServerBox?
+    /// 防止保活协程、前后台切换与视图任务并发进入 startCore 导致泄漏重复内核实例。
+    private var startCoreBusy = false
+    private var startCoreWaiters: [CheckedContinuation<Void, Never>] = []
 
     /// 阻塞的 libbox 调用（启动、重载、关闭）走的串行队列。
     /// startOrReloadService 会在调用线程上等网络监听的首个回调，
@@ -236,7 +239,23 @@ final class CoreManager: ObservableObject {
         try await startCore(id: space.id, localPort: space.proxy.localPort ?? 18001, node: node)
     }
 
+    private func acquireStartCore() async {
+        if !startCoreBusy { startCoreBusy = true; return }
+        await withCheckedContinuation { cont in startCoreWaiters.append(cont) }
+    }
+
+    private func releaseStartCore() {
+        if let next = startCoreWaiters.first {
+            startCoreWaiters.removeFirst()
+            next.resume()
+        } else {
+            startCoreBusy = false
+        }
+    }
+
     private func startCore(id: UUID, localPort: Int, node: ProxyNode) async throws {
+        await acquireStartCore()
+        defer { releaseStartCore() }
         try await ensureSetup()
         if let testBox = testServer {
             testServer = nil
