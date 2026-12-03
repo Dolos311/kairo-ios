@@ -52,8 +52,8 @@ struct ContentView: View {
 
             if let space = store.activeSpace {
                 GeometryReader { geo in
-                    let maxLeft = max(0, geo.size.width - 176)
-                    let maxBottom = max(56, geo.size.height - 64)
+                    let maxLeft = max(0, geo.size.width - 140)
+                    let maxBottom = max(56, geo.size.height - 56)
                     let clampedX = min(max(CGFloat(orbOffsetX) + dragTranslation.width, -maxLeft), 0)
                     let clampedY = min(max(CGFloat(orbOffsetY) + dragTranslation.height, 8), maxBottom)
                     let currentNode = resolveNode(for: space)
@@ -71,6 +71,14 @@ struct ContentView: View {
                                         Text("\(status.title)  ›")
                                     } icon: {
                                         Image(uiImage: Self.renderDotImage(color: status.color))
+                                    }
+                                }
+
+                                if UIPasteboard.general.hasStrings {
+                                    Button {
+                                        browserState.pasteClipboardText()
+                                    } label: {
+                                        Label("粘贴剪贴板文本", systemImage: "doc.on.clipboard")
                                     }
                                 }
 
@@ -134,24 +142,24 @@ struct ContentView: View {
                                     Label("设置", systemImage: "gearshape")
                                 }
                             } label: {
-                                HStack(spacing: 6) {
-                                    SpaceAvatarView(space: space, size: 24)
+                                HStack(spacing: 5) {
+                                    SpaceAvatarView(space: space, size: 22)
                                     Text(space.name)
-                                        .font(.subheadline.weight(.medium))
+                                        .font(.footnote.weight(.medium))
                                         .foregroundStyle(.primary)
                                         .lineLimit(1)
-                                        .frame(maxWidth: 108, alignment: .leading)
                                 }
-                                .padding(.leading, 6)
-                                .padding(.trailing, 12)
-                                .frame(height: 38)
+                                .padding(.leading, 5)
+                                .padding(.trailing, 10)
+                                .frame(height: 34)
+                                .fixedSize()
+                                .glassEffect(.regular.interactive(), in: .capsule)
                                 .contentShape(Capsule())
                             }
                             .buttonStyle(.plain)
                             .menuOrder(.fixed)
-                            .glassEffect(.regular, in: .capsule)
-                            .simultaneousGesture(
-                                DragGesture(minimumDistance: 14)
+                            .highPriorityGesture(
+                                DragGesture(minimumDistance: 10)
                                     .updating($dragTranslation) { value, state, _ in
                                         state = value.translation
                                     }
