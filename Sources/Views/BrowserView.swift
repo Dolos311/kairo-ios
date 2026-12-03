@@ -213,8 +213,21 @@ enum TrackingParams {
     ]
 
     /// 去掉追踪参数后的网址；没东西可去返回 nil（原样放行）。
+    private static func isAuthNavigation(_ url: URL) -> Bool {
+        let host = (url.host ?? "").lowercased()
+        let path = url.path.lowercased()
+        if host.hasPrefix("auth.") || host.hasPrefix("login.") || host.hasPrefix("accounts.")
+            || host.contains("meta.com") || host.contains("facebook.com") || host.contains("instagram.com")
+            || host.contains("appleid.apple.com") || host.contains("login.live.com") {
+            return true
+        }
+        return path.contains("login") || path.contains("auth") || path.contains("oauth")
+            || path.contains("callback") || path.contains("verify")
+    }
+
     static func cleaned(_ url: URL) -> URL? {
-        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+        guard !isAuthNavigation(url),
+              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
               let items = parts.queryItems, !items.isEmpty else { return nil }
         let kept = items.filter { item in
             !stripped.contains(item.name.lowercased())
