@@ -505,21 +505,29 @@ struct SecurityCheckView: View {
         }
         let js = """
         (function(){
+          var protoThrows = false;
+          try { var _ = Navigator.prototype.userAgent; } catch (e) { protoThrows = (e instanceof TypeError); }
+          var dtfOk = (Intl.DateTimeFormat.prototype.constructor === Intl.DateTimeFormat);
+          var blobOk = (Blob.prototype.constructor === Blob);
+          var noLeakMarkers = !("__kairoExifStripper" in window) && (navigator.webdriver === undefined);
           return JSON.stringify({
             lang: navigator.language,
             tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
-            voices: (window.speechSynthesis ? speechSynthesis.getVoices().length : 0),
+            protoThrows: protoThrows,
+            dtfOk: dtfOk,
+            blobOk: blobOk,
+            noLeakMarkers: noLeakMarkers,
             webrtc: typeof window.RTCPeerConnection,
             webtransport: typeof window.WebTransport,
-            webauthn: typeof window.PublicKeyCredential,
-            battery: typeof navigator.getBattery,
-            exifStripper: Boolean(window.__kairoExifStripper)
+            battery: typeof navigator.getBattery
           });
         })();
         """
+        let blockedHostsCheck = !SingBoxConfig.blockedSuffixes.isEmpty || ContentBlocker.cachedRuleList != nil
         do {
             if let raw = try await webView.evaluateJavaScript(js) as? String {
-                runtimeSelfCheck = "实时自检通过：\(raw)"
+                let routeStatus = blockedHostsCheck ? "路由校验异常：存在误拦域名" : "路由放行校验通过"
+                runtimeSelfCheck = "\(routeStatus) · \(raw)"
             }
         } catch {
             runtimeSelfCheck = "自检读取失败：\(error.localizedDescription)"
