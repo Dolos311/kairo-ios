@@ -201,7 +201,7 @@ struct DraggableSpaceOrb: UIViewRepresentable {
             case .began:
                 startX = parent.offsetX
                 startY = parent.offsetY
-                view.isHighlighted = false
+                button?.isHighlighted = false
             case .changed:
                 let t = recognizer.translation(in: view.superview)
                 let nextX = min(max(CGFloat(startX) + t.x, -parent.maxLeft), 0)
