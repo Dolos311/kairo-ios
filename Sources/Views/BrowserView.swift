@@ -27,31 +27,6 @@ final class BrowserState: ObservableObject {
     func goForward() { webView?.goForward() }
     func reload() { webView?.reload() }
 
-    /// 用户主动点击粘贴时读取系统剪贴板并直接填入当前网页焦点输入框，避免网页屏蔽 paste。
-    func pasteClipboardText() {
-        guard let text = UIPasteboard.general.string, !text.isEmpty,
-              let data = try? JSONSerialization.data(withJSONObject: [text]),
-              let jsonArr = String(data: data, encoding: .utf8) else { return }
-        let js = """
-        (function(){
-          var str = \(jsonArr)[0];
-          var el = document.activeElement;
-          if (!el) return;
-          if (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && /^(text|search|url|email|password|tel)$/i.test(el.type || 'text'))) {
-            var start = el.selectionStart || el.value.length;
-            var end = el.selectionEnd || el.value.length;
-            var next = el.value.slice(0, start) + str + el.value.slice(end);
-            var proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-            var setter = Object.getOwnPropertyDescriptor(proto, 'value');
-            if (setter && setter.set) { setter.set.call(el, next); } else { el.value = next; }
-            el.dispatchEvent(new Event('input', { bubbles: true }));
-          } else if (el.isContentEditable) {
-            document.execCommand('insertText', false, str);
-          }
-        })();
-        """
-        webView?.evaluateJavaScript(js)
-    }
 
     func load(urlString raw: String) {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -306,7 +281,7 @@ struct MuseWebView: UIViewRepresentable {
         coordinator.detach()
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
         /// 支持 OAuth / 第三方登录弹窗（window.open / target="_blank"），在当前空间内加载并受导航守卫约束。
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
             if navigationAction.targetFrame == nil, let url = navigationAction.request.url {
@@ -398,6 +373,10 @@ struct MuseWebView: UIViewRepresentable {
                 webView.load(aligned)
                 return
             }
+            if navigationAction.shouldPerformDownload {
+                decisionHandler(.download)
+                return
+            }
             decisionHandler(.allow)
         }
 
@@ -441,7 +420,72 @@ struct MuseWebView: UIViewRepresentable {
                     }
                 }
             }
+            if navigationResponse.isForMainFrame {
+                if !navigationResponse.canShowMIMEType {
+                    decisionHandler(.download)
+                    return
+                }
+                if let http = navigationResponse.response as? HTTPURLResponse,
+                   let disp = http.value(forHTTPHeaderField: "Content-Disposition")?.lowercased(),
+                   disp.contains("attachment") {
+                    decisionHandler(.download)
+                    return
+                }
+            }
             decisionHandler(.allow)
+        }
+
+        func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+            download.delegate = self
+        }
+
+        func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+            download.delegate = self
+        }
+
+        private var activeDownloads: [ObjectIdentifier: URL] = [:]
+
+        func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
+            let safeName = (suggestedFilename.isEmpty ? "download" : suggestedFilename)
+                .replacingOccurrences(of: "/", with: "_")
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("KairoDownloads", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let dest = dir.appendingPathComponent("\(UUID().uuidString.prefix(6))-\(safeName)")
+            activeDownloads[ObjectIdentifier(download)] = dest
+            completionHandler(dest)
+        }
+
+        func downloadDidFinish(_ download: WKDownload) {
+            let key = ObjectIdentifier(download)
+            guard let fileURL = activeDownloads.removeValue(forKey: key) else { return }
+            Task { @MainActor in
+                presentShareSheet(for: fileURL)
+            }
+        }
+
+        func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+            activeDownloads.removeValue(forKey: ObjectIdentifier(download))
+            Task { @MainActor in
+                state.sessionIssue = "文件下载失败：\(error.localizedDescription)"
+            }
+        }
+
+        @MainActor
+        private func presentShareSheet(for fileURL: URL) {
+            guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first,
+                  var top = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController else { return }
+            while let presented = top.presentedViewController { top = presented }
+            let activity = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
+            if let pop = activity.popoverPresentationController {
+                pop.sourceView = top.view
+                pop.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.midY, width: 1, height: 1)
+            }
+            top.present(activity, animated: true)
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            // 后台内存回收导致 WebContent 进程被杀时，回到前台自动重载恢复，避免白屏卡死。
+            webView.reload()
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
