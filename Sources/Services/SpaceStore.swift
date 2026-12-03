@@ -123,10 +123,10 @@ final class SpaceStore: ObservableObject {
         return port
     }
 
-    func updateLastURL(_ urlString: String, for spaceID: UUID) {
+    func updatePinnedExitIP(_ ip: String, for spaceID: UUID) {
         guard let i = spaces.firstIndex(where: { $0.id == spaceID }),
-              spaces[i].lastURL != urlString else { return }
-        spaces[i].lastURL = urlString
+              spaces[i].pinnedExitIP != ip else { return }
+        spaces[i].pinnedExitIP = ip
         save()
     }
 
