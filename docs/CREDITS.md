@@ -128,3 +128,6 @@ GPL/AGPL 组件（sing-box 等）以独立的 sidecar 或内嵌框架使用，
 每空间 TUN / Packet Tunnel 需要 `packet-tunnel-provider` 权限，
 免费自签名给不了，所以 v0.2 仍走每空间 HTTP/SOCKS 代理，
 不走系统 TUN。
+
+- **line-inc/linebrowser** (MIT) — WKContentRuleList 声明式底层追踪拦截思路
+- **vikrant-project/AuraBrowser** (MIT) — iOS 原生 WebKit 规则编译结构
