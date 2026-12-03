@@ -22,18 +22,6 @@ final class SpaceStore: ObservableObject {
 
     init() {
         load()
-        // 第一次打开就直接进浏览器，不要停在空白页。
-        // 默认空间打开就是 muse.ai，用户不用先建空间才能看到浏览器。
-        if spaces.isEmpty && !persistenceLocked {
-            createSpace(name: "我的空间")
-        }
-    }
-
-    func createSpace(name: String) {
-        let space = Space(name: name)
-        spaces.append(space)
-        activeSpaceID = space.id
-        save()
     }
 
     /// 完整创建（新建空间表单用）：头像、名字、随机指纹、代理、AI 一次定好。
@@ -175,17 +163,14 @@ final class SpaceStore: ObservableObject {
     }
 
     func switchTo(_ space: Space) {
-        // Fail-closed: caller verifies fingerprint coherence + proxy health
-        // BEFORE calling this. If verification fails, do not switch.
+        guard activeSpaceID != space.id else { return }
+        // 切换前先关停旧空间内核与保活循环（保留旧空间的数据仓库与登录态静默封存），避免切空间瞬间端口重叠或尾部串线。
+        CoreManager.shared.stopSpaceCore()
         activeSpaceID = space.id
         var updated = space
         updated.lastUsedAt = Date()
         if let i = spaces.firstIndex(where: { $0.id == space.id }) { spaces[i] = updated }
         save()
-        // 切到一个不联网的空间，旧空间的内核不用再跑了。
-        if !space.proxyEnabled || space.proxy.kind == .none {
-            CoreManager.shared.stopSpaceCore()
-        }
     }
 
     /// 清掉一个空间的全部浏览数据（Cookie、缓存、localStorage……），
