@@ -18,6 +18,8 @@ enum WebViewFactory {
         CrashTrace.log("WebViewFactory.makeWebView config")
         let config = WKWebViewConfiguration()
         config.websiteDataStore = dataStore
+        config.allowsInlineMediaPlayback = true
+        config.mediaTypesRequiringUserActionForPlayback = []
         config.defaultWebpagePreferences.allowsContentJavaScript = true
         if space.lockdownMode {
             CrashTrace.log("WebViewFactory.makeWebView lockdown")
@@ -64,6 +66,9 @@ enum WebViewFactory {
     ///    注入时机都是 document start，全帧（含子帧）。
     private static func addPrivacyScripts(to config: WKWebViewConfiguration, fingerprint: FingerprintProfile, seed: UInt32) {
         let controller = config.userContentController
+        if let ruleList = ContentBlocker.cachedRuleList {
+            controller.add(ruleList)
+        }
         controller.addUserScript(WKUserScript(
             source: "Object.defineProperty(navigator,'globalPrivacyControl',{get:function(){return true},configurable:true});",
             injectionTime: .atDocumentStart, forMainFrameOnly: false))
