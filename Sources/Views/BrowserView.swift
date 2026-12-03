@@ -21,6 +21,7 @@ final class BrowserState: ObservableObject {
     /// 导航守卫拦下的那个 AI（比如在 Muse 空间里点了 ChatGPT 的链接，
     /// 这里就是 "ChatGPT"），界面弹提示用。
     @Published var blockedAI: String?
+    @Published var sessionIssue: String?
 
     func goBack() { webView?.goBack() }
     func goForward() { webView?.goForward() }
@@ -45,6 +46,7 @@ struct BrowserView: View {
     @EnvironmentObject private var store: SpaceStore
     @State private var proxyReady = false
     @State private var loadError: String?
+    @State private var driftedIP: (oldIP: String, newIP: String)?
 
     var body: some View {
         ZStack {
@@ -66,6 +68,24 @@ struct BrowserView: View {
                 .padding(24)
                 .liquidGlassBar()
                 .padding(.horizontal, 20)
+            } else if let drift = driftedIP {
+                ContentUnavailableView {
+                    Label("出口 IP 已变化", systemImage: "exclamationmark.triangle.fill")
+                } description: {
+                    Text("原锚定 IP：\(drift.oldIP)\n当前出口 IP：\(drift.newIP)\n\n节点在后台切换了出口 IP（或你更换了节点）。继续使用将更新锚定 IP；若担心风控，建议换回原节点。")
+                } actions: {
+                    Button("继续并使用新 IP") {
+                        store.updatePinnedExitIP(drift.newIP, for: space.id)
+                        driftedIP = nil
+                        proxyReady = true
+                    }
+                    .buttonStyle(.glassProminent)
+                    Button("去设置更换节点") { onSettings() }
+                        .buttonStyle(.glass)
+                }
+                .padding(24)
+                .liquidGlassBar()
+                .padding(.horizontal, 20)
             } else if proxyReady {
                 MuseWebView(space: space, state: browserState)
                     .id(proxySignature)
@@ -82,6 +102,7 @@ struct BrowserView: View {
         .task(id: proxySignature) {
             proxyReady = false
             loadError = nil
+            driftedIP = nil
             CrashTrace.log("BrowserView.task start id=\(space.id.uuidString)")
             do {
                 if space.proxy.kind == .local,
@@ -102,9 +123,18 @@ struct BrowserView: View {
                     CoreManager.shared.stopCore(for: space)
                     throw ProxyManager.ProxyError.coherenceFailed
                 }
-                let store = WKWebsiteDataStore(forIdentifier: space.dataStoreID)
+                await ContentBlocker.prepare()
+                let dataStore = WKWebsiteDataStore(forIdentifier: space.dataStoreID)
                 CrashTrace.log("BrowserView.task ProxyManager.apply")
-                try await ProxyManager.apply(space: space, to: store)
+                try await ProxyManager.apply(space: space, to: dataStore)
+                if let currentIP = purity.exitIP {
+                    if let oldIP = space.pinnedExitIP, !oldIP.isEmpty, oldIP != currentIP {
+                        driftedIP = (oldIP: oldIP, newIP: currentIP)
+                        return
+                    } else if space.pinnedExitIP == nil {
+                        store.updatePinnedExitIP(currentIP, for: space.id)
+                    }
+                }
                 CrashTrace.log("BrowserView.task proxyReady=true")
                 proxyReady = true
             } catch {
@@ -286,8 +316,37 @@ struct MuseWebView: UIViewRepresentable {
             }
         }
 
+        func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+            if navigationResponse.isForMainFrame,
+               let http = navigationResponse.response as? HTTPURLResponse {
+                let code = http.statusCode
+                Task { @MainActor in
+                    if code == 403 || code >= 500 {
+                        state.sessionIssue = "页面返回 HTTP \(code)，可能遇到风控拦截或会话异常"
+                    } else {
+                        state.sessionIssue = nil
+                    }
+                }
+            }
+            decisionHandler(.allow)
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            let nsErr = error as NSError
+            if nsErr.code == NSURLErrorCancelled { return }
+            Task { @MainActor in
+                state.isLoading = false
+                state.sessionIssue = "页面加载失败：\(error.localizedDescription)"
+            }
+        }
+
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-            Task { @MainActor in state.isLoading = false }
+            let nsErr = error as NSError
+            if nsErr.code == NSURLErrorCancelled { return }
+            Task { @MainActor in
+                state.isLoading = false
+                state.sessionIssue = "页面加载中断：\(error.localizedDescription)"
+            }
         }
     }
 }
