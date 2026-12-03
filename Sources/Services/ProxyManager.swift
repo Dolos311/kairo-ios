@@ -239,6 +239,8 @@ enum ProxyManager {
         let countryCode: String?
         let city: String?
         let asnOrg: String?
+        let asnType: String?
+        let latencyMs: Int?
         let isProxyOrHosting: Bool
         let isTor: Bool
         var id: String { sourceName }
@@ -255,14 +257,16 @@ enum ProxyManager {
 
         var isAllowed: Bool { blockedReason == nil && exitIP != nil }
 
-        /// 0–100 可解释纯净度评分（参考 ip-purity-checker 启发式模型）
+        /// 0–100 可解释纯净度评分（严格区分原生家宽与机房/商业 ASN，不虚高 100 分）
         var purityScore: Int {
             guard isAllowed else { return 0 }
             var score = 100
-            if riskWarnings.contains("代理/机房标记") { score -= 25 }
-            if riskWarnings.contains("机房 ASN") { score -= 20 }
+            if riskWarnings.contains("代理/机房标记") { score -= 30 }
+            if riskWarnings.contains("机房/云主机 ASN") { score -= 25 }
+            if riskWarnings.contains("商业/非典型家宽 ASN") { score -= 18 }
             if riskWarnings.contains("多源地区冲突") { score -= 35 }
-            if findings.count < 2 { score -= 10 }
+            let missingSources = max(0, 4 - findings.count)
+            score -= missingSources * 5
             return max(10, score)
         }
 
@@ -286,12 +290,27 @@ enum ProxyManager {
         }
     }
 
+    private static let residentialISPKeywords: [String] = [
+        "comcast", "verizon", "at&t", "t-mobile", "charter", "spectrum", "cox",
+        "frontier", "centurylink", "lumen", "softbank", "kddi", "ntt", "docomo",
+        "rakuten", "biglobe", "nifty", "sonet", "iij", "bt ", "british telecom",
+        "vodafone", "virgin media", "sky ", "deutsche telekom", "orange", "telefonica",
+        "singtel", "starhub", "m1 ", "chunghwa", "hinet", "taiwan mobile", "fareastone",
+        "rogers", "bell ", "telus", "shaw", "telstra", "optus", "kt ", "sk broadband", "lg uplus"
+    ]
+
     private static let datacenterKeywords: [String] = [
-        "amazon", "aws", "google cloud", "digitalocean", "vultr", "linode",
+        "amazon", "aws", "google", "digitalocean", "vultr", "linode",
         "akamai", "oracle", "microsoft", "azure", "hetzner", "ovh",
         "alibaba", "aliyun", "tencent", "m247", "datacamp", "choopa",
         "leaseweb", "contabo", "scaleway", "zenlayer", "psychz", "cogent",
-        "cloudflare", "hosting", "server", "vps", "cloud"
+        "cloudflare", "hosting", "server", "vps", "cloud", "datacenter",
+        "colocation", "colo", "gcore", "cdn77", "cherry servers", "it7", "quadranet", "sharktech"
+    ]
+
+    private static let commercialKeywords: [String] = [
+        "llc", "inc", "ltd", "corp", "gmbh", "network", "solutions",
+        "technologies", "systems", "compute", "transit", "bgp", "fiber", "ai "
     ]
 
     /// 多源聚合 IP 纯净度与归属地核验（严格走空间代理，绝不直连）。
@@ -382,14 +401,19 @@ enum ProxyManager {
         let primaryOrg = valid.compactMap(\.asnOrg).first
 
         var warnings: [String] = []
-        if valid.contains(where: { $0.isProxyOrHosting }) {
+        if valid.contains(where: { $0.isProxyOrHosting }) || valid.contains(where: { $0.asnType?.lowercased() == "hosting" }) {
             warnings.append("代理/机房标记")
         }
-        if let org = primaryOrg?.lowercased(),
-           datacenterKeywords.contains(where: { org.contains($0) }) {
-            if !warnings.contains("代理/机房标记") {
-                warnings.append("机房 ASN")
+        if let org = primaryOrg?.lowercased() {
+            let isKnownResidential = residentialISPKeywords.contains(where: { org.contains($0) })
+            if datacenterKeywords.contains(where: { org.contains($0) }) {
+                warnings.append("机房/云主机 ASN")
+            } else if !isKnownResidential && (commercialKeywords.contains(where: { org.contains($0) }) || valid.contains(where: { $0.asnType?.lowercased() == "business" })) {
+                warnings.append("商业/非典型家宽 ASN")
             }
+        }
+        if valid.count < 4 {
+            warnings.append("仅 \(valid.count)/4 源响应")
         }
 
         return IPPurityReport(
@@ -404,10 +428,12 @@ enum ProxyManager {
     }
 
     nonisolated private static func fetchCloudflareTrace(session: URLSession) async -> IPSourceFinding? {
+        let start = Date()
         guard let url = URL(string: "https://1.1.1.1/cdn-cgi/trace"),
               let (data, resp) = try? await session.data(from: url),
               (resp as? HTTPURLResponse)?.statusCode == 200,
               let text = String(data: data, encoding: .utf8) else { return nil }
+        let ms = Int(Date().timeIntervalSince(start) * 1000)
         var ip: String?
         var loc: String?
         for line in text.components(separatedBy: .newlines) {
@@ -418,53 +444,64 @@ enum ProxyManager {
             }
         }
         return IPSourceFinding(sourceName: "Cloudflare", ip: ip, countryCode: loc,
-                               city: nil, asnOrg: nil, isProxyOrHosting: false, isTor: false)
+                               city: nil, asnOrg: nil, asnType: nil, latencyMs: ms,
+                               isProxyOrHosting: false, isTor: false)
     }
 
     nonisolated private static func fetchIPWhoIs(session: URLSession) async -> IPSourceFinding? {
+        let start = Date()
         guard let url = URL(string: "https://ipwho.is/"),
               let (data, resp) = try? await session.data(from: url),
               (resp as? HTTPURLResponse)?.statusCode == 200,
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               (json["success"] as? Bool) != false else { return nil }
+        let ms = Int(Date().timeIntervalSince(start) * 1000)
         let ip = json["ip"] as? String
         let cc = (json["country_code"] as? String)?.uppercased()
         let city = json["city"] as? String
         let conn = json["connection"] as? [String: Any]
         let org = (conn?["org"] as? String) ?? (conn?["isp"] as? String)
+        let connType = conn?["type"] as? String
         let sec = json["security"] as? [String: Any]
         let isTor = (sec?["tor"] as? Bool) == true
         let isProxy = (sec?["proxy"] as? Bool) == true
             || (sec?["vpn"] as? Bool) == true
             || (sec?["hosting"] as? Bool) == true
         return IPSourceFinding(sourceName: "ipwho.is", ip: ip, countryCode: cc,
-                               city: city, asnOrg: org, isProxyOrHosting: isProxy, isTor: isTor)
+                               city: city, asnOrg: org, asnType: connType, latencyMs: ms,
+                               isProxyOrHosting: isProxy, isTor: isTor)
     }
 
     nonisolated private static func fetchIPInfo(session: URLSession) async -> IPSourceFinding? {
+        let start = Date()
         guard let url = URL(string: "https://ipinfo.io/json"),
               let (data, resp) = try? await session.data(from: url),
               (resp as? HTTPURLResponse)?.statusCode == 200,
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let ms = Int(Date().timeIntervalSince(start) * 1000)
         let ip = json["ip"] as? String
         let cc = (json["country"] as? String)?.uppercased()
         let city = json["city"] as? String
         let org = json["org"] as? String
         return IPSourceFinding(sourceName: "ipinfo.io", ip: ip, countryCode: cc,
-                               city: city, asnOrg: org, isProxyOrHosting: false, isTor: false)
+                               city: city, asnOrg: org, asnType: nil, latencyMs: ms,
+                               isProxyOrHosting: false, isTor: false)
     }
 
     nonisolated private static func fetchFreeIPAPI(session: URLSession) async -> IPSourceFinding? {
+        let start = Date()
         guard let url = URL(string: "https://freeipapi.com/api/json"),
               let (data, resp) = try? await session.data(from: url),
               (resp as? HTTPURLResponse)?.statusCode == 200,
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let ms = Int(Date().timeIntervalSince(start) * 1000)
         let ip = json["ipAddress"] as? String
         let cc = (json["countryCode"] as? String)?.uppercased()
         let city = json["cityName"] as? String
         let isProxy = (json["isProxy"] as? Bool) == true
         return IPSourceFinding(sourceName: "FreeIPAPI", ip: ip, countryCode: cc,
-                               city: city, asnOrg: nil, isProxyOrHosting: isProxy, isTor: false)
+                               city: city, asnOrg: nil, asnType: nil, latencyMs: ms,
+                               isProxyOrHosting: isProxy, isTor: false)
     }
 
 
