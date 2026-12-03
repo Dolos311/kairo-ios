@@ -44,6 +44,7 @@ struct BrowserView: View {
     /// 协议节点要先起内核，才能找到节点配置。
     @EnvironmentObject private var subscriptionStore: SubscriptionStore
     @EnvironmentObject private var store: SpaceStore
+    @Environment(\.scenePhase) private var scenePhase
     @State private var proxyReady = false
     @State private var loadError: String?
     @State private var driftedIP: (oldIP: String, newIP: String)?
@@ -143,6 +144,15 @@ struct BrowserView: View {
                 loadError = space.proxyEnabled
                     ? error.localizedDescription + "这个空间保持离线，不会直连。"
                     : "代理是关闭的，打开代理后才能联网。"
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active, space.proxyEnabled, space.proxy.kind == .local,
+                  let subID = UUID(uuidString: space.proxy.subscriptionID ?? ""),
+                  let label = space.proxy.nodeLabel,
+                  let node = subscriptionStore.node(subscriptionID: subID, label: label) else { return }
+            Task {
+                await CoreManager.shared.ensureSpaceCoreAlive(for: space, node: node)
             }
         }
         .alert("这个空间是\(space.ai.label)的", isPresented: Binding(
