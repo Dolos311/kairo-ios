@@ -107,7 +107,14 @@ struct ContentView: View {
                                         ForEach(store.spaces) { item in
                                             Toggle(isOn: Binding(
                                                 get: { item.id == store.activeSpaceID },
-                                                set: { _ in store.switchTo(item) }
+                                                set: { _ in
+                                                    browserState.sessionIssue = nil
+                                                    browserState.blockedAI = nil
+                                                    browserState.canGoBack = false
+                                                    browserState.canGoForward = false
+                                                    browserState.urlString = item.homepageURL
+                                                    store.switchTo(item)
+                                                }
                                             )) {
                                                 Label {
                                                     Text(item.name)
