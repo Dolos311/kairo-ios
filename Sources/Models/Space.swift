@@ -94,6 +94,7 @@ struct Space: Identifiable, Codable, Equatable {
     /// 用户自己导入的头像（256×256 JPEG），有它就用它，没它用 emoji。
     var avatarImageData: Data? = nil
     var note: String
+    var tags: [String]? = nil
     var createdAt: Date
     var lastUsedAt: Date?
     var lastURL: String       // restore point, default = homepageURL
