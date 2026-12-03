@@ -12,6 +12,7 @@ struct MuseSpacesApp: App {
     @AppStorage("faceIDLock") private var faceIDLock = false
     @Environment(\.scenePhase) private var scenePhase
     @State private var isUnlocked = true
+    @State private var isAuthenticating = false
 
     var body: some Scene {
         WindowGroup {
@@ -45,14 +46,18 @@ struct MuseSpacesApp: App {
     }
 
     private func authenticate() {
+        guard !isAuthenticating, !isUnlocked else { return }
         let context = LAContext()
+        context.localizedFallbackTitle = "使用设备密码"
         var error: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
             isUnlocked = true
             return
         }
-        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "解锁 Kairo") { success, _ in
+        isAuthenticating = true
+        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "使用面容 ID 解锁 Kairo") { success, _ in
             Task { @MainActor in
+                isAuthenticating = false
                 if success {
                     isUnlocked = true
                 }
