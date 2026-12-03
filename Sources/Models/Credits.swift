@@ -26,7 +26,7 @@ struct CreditedProject: Identifiable {
 }
 
 let creditedProjects: [CreditedProject] = [
-    CreditedProject(repo: "ldjx7/multi-agent-account-manager", author: "ldjx7", title: "多账号管理器（叠号）", whatWeBorrowed: "整体架构：每账号独立 WKWebsiteDataStore、iOS 未签名 IPA 打包、数据仓库绑定校验。", license: "Apache-2.0"),
+    CreditedProject(repo: "ldjx7/multi-agent-account-manager", author: "ldjx7", title: "多账号管理器（叠号）", whatWeBorrowed: "整体架构：每账号独立 WKWebsiteDataStore、iOS 未签名 IPA 打包、数据仓库绑定校验、粘性登录态与异常恢复。", license: "Apache-2.0"),
     CreditedProject(repo: "chen08209/FlClash", author: "chen08209", title: "FlClash", whatWeBorrowed: "每账号一个本地代理监听、订阅导入、按监听端口分流。", license: "GPL-3.0"),
     CreditedProject(repo: "MetaCubeX/mihomo", author: "MetaCubeX", title: "mihomo", whatWeBorrowed: "规则分流、代理组；延迟测速的做法（url-test：HEAD 测一个来回，unified-delay 第二次才计时）和 Reality 选项的对照；内核最后选了 sing-box libbox（mihomo 没有 iOS 库）。", license: "MIT"),
     CreditedProject(repo: "SagerNet/sing-box", author: "SagerNet", title: "sing-box", whatWeBorrowed: "v0.3 的代理内核（libbox）和订阅格式；移动端生命周期处理。uTLS 指纹归一化表来自它依赖的 refraction-networking/utls 的 ClientHelloID 枚举（传递依赖，不单独致谢）。", license: "GPL-3.0"),
@@ -46,7 +46,7 @@ let creditedProjects: [CreditedProject] = [
     CreditedProject(repo: "sub-store-org/Sub-Store", author: "sub-store-org", title: "Sub-Store", whatWeBorrowed: "订阅管理：只在 HTTPS 下拉取、失败不清空旧节点、订阅存在 App 这一层。", license: "AGPL-3.0"),
     CreditedProject(repo: "tindy2013/subconverter", author: "tindy2013", title: "subconverter", whatWeBorrowed: "订阅格式转换：先按内容猜格式，再按格式解析 Clash YAML / sing-box JSON / 节点列表。", license: "GPL-3.0"),
     CreditedProject(repo: "apify/fingerprint-suite", author: "apify", title: "Fingerprint Suite", whatWeBorrowed: "指纹生成器：用真实浏览器指纹数据集，一次取一整套互相吻合的属性，不逐项随机拼；注入引擎（utils.js）：原型 getter 用 Proxy 包装、toString 伪装成原生、错误栈清理——我们注入脚本就是按它写的。", license: "Apache-2.0"),
-    CreditedProject(repo: "daijro/camoufox", author: "daijro", title: "Camoufox", whatWeBorrowed: "反检测浏览器：指纹来自真实浏览器数据，机型、屏幕、UA、内存成套出现；一致性规则（identity_seed 固定、屏幕取真机、不改 innerWidth / devicePixelRatio）——我们指纹生成和注入都按它来。", license: "MPL-2.0"),
+    CreditedProject(repo: "daijro/camoufox", author: "daijro", title: "Camoufox", whatWeBorrowed: "反检测浏览器：指纹来自真实浏览器数据，机型、屏幕、UA、内存成套出现；零噪点原生指纹原则与一致性规则——我们指纹生成和注入都按它来。", license: "MPL-2.0"),
     CreditedProject(repo: "CamouBrowser/camoucore", author: "CamouBrowser", title: "camoucore", whatWeBorrowed: "Camoufox 的新版启动器：指纹预设和一致性规则（fpgen）的出处，机型、屏幕、核心数成套取的算法就是它。", license: "—"),
     CreditedProject(repo: "berstend/puppeteer-extra", author: "berstend", title: "puppeteer-extra", whatWeBorrowed: "隐身补丁清单（stealth 插件）：隐藏 webdriver、修补 chrome 运行时；_utils 的手法（getter 用 Proxy、原生 toString、错误栈清理）——我们注入脚本的手法就是它，只是不抄它的值（没有 chrome.*、没有假 Chrome 插件）。", license: "MIT"),
     CreditedProject(repo: "arkenfox/user.js", author: "arkenfox", title: "arkenfox user.js", whatWeBorrowed: "Firefox 隐私加固清单：屏蔽 WebRTC、DNS 走代理、抗指纹追踪——我们安全清单的对照表。另：清掉 window.name 防跨站泄漏（Chameleon 的做法，折进这一条）。", license: "MIT"),
@@ -77,5 +77,7 @@ let creditedProjects: [CreditedProject] = [
     CreditedProject(repo: "SagerNet/sing-box-for-android", author: "SagerNet", title: "sing-box for Android", whatWeBorrowed: "libbox 的正确生命周期：一个 CommandServer 只建一次、切换只换配置；关要排队，等关完再开新服务（CoreManager 的 awaitable close）。", license: "GPL-3.0"),
     CreditedProject(repo: "sonnyp/Tangram", author: "sonnyp", title: "Tangram", whatWeBorrowed: "“保存并进入”的做法：没有主页浏览器，新建空间保存完直接进这个空间自己的浏览器，主页只用来切换空间。", license: "GPL-3.0"),
     CreditedProject(repo: "abrahamjuliot/creepjs", author: "abrahamjuliot", title: "CreepJS", whatWeBorrowed: "反指纹检测的 21 项清单（Canvas、WebGL、音频、字体、时区……），拿来验收指纹注入有没有破绽（docs/ANTIDETECT.md）；只用它官方的 GitHub Pages 测试页。", license: "MIT"),
+    CreditedProject(repo: "line-inc/linebrowser", author: "line-inc", title: "Line Browser", whatWeBorrowed: "原生 Swift + WKWebView 隐私浏览：WKContentRuleList 声明式底层追踪拦截思路。", license: "MIT"),
+    CreditedProject(repo: "vikrant-project/AuraBrowser", author: "vikrant-project", title: "Aura Browser", whatWeBorrowed: "iOS 原生 WebKit 规则编译与防追踪结构参考（ContentBlocker）。", license: "MIT"),
     CreditedProject(repo: "fingerprintjs/fingerprintjs", author: "fingerprintjs", title: "FingerprintJS", whatWeBorrowed: "浏览器指纹信号全清单，逐项核对指纹注入覆盖了哪些、漏了哪些（docs/ANTIDETECT.md）。", license: "MIT"),
 ]
