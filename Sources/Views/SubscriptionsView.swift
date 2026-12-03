@@ -48,7 +48,8 @@ struct SubscriptionsView: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(sub.name).font(.body)
-                                Text("\(sub.nodes.count) 个节点 · \(sub.lastUpdated.formatted(date: .abbreviated, time: .omitted))更新")
+                                let aiCount = sub.nodes.filter { AIRegionPolicy.isSupported(countryCode: $0.country) }.count
+                                Text("AI 可用 \(aiCount) / 共 \(sub.nodes.count) 个节点 · \(sub.lastUpdated.formatted(date: .abbreviated, time: .omitted))更新")
                                     .font(.caption).foregroundStyle(.secondary)
                                 // 跳过的节点要写出来：订阅里有、我们没用上的，
                                 // 不能让用户以为订阅只有这几个节点。
