@@ -197,6 +197,20 @@ struct SecurityCheckView: View {
                     }
                 }
 
+                let vpnIfaces = ProxyManager.activeSystemVPNInterfaces()
+                if !vpnIfaces.isEmpty {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        Text("检测到系统 VPN 正在运行（\(vpnIfaces.joined(separator: ", "))）。iOS 内核会强制让 Kairo 流量经过系统 VPN 二次转发，建议关闭系统 VPN 以免卡顿或掉线。")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                }
+
                 if let blocked = report.blockedReason {
                     Label(blocked, systemImage: "xmark.shield.fill")
                         .font(.footnote)
