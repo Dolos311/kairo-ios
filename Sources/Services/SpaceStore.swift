@@ -111,10 +111,12 @@ final class SpaceStore: ObservableObject {
         return port
     }
 
-    func updatePinnedExitIP(_ ip: String, for spaceID: UUID) {
-        guard let i = spaces.firstIndex(where: { $0.id == spaceID }),
-              spaces[i].pinnedExitIP != ip else { return }
+    func updatePinnedExitIP(_ ip: String, countryCode: String? = nil, for spaceID: UUID) {
+        guard let i = spaces.firstIndex(where: { $0.id == spaceID }) else { return }
+        let cc = countryCode?.uppercased()
+        guard spaces[i].pinnedExitIP != ip || (cc != nil && spaces[i].pinnedExitCountry != cc) else { return }
         spaces[i].pinnedExitIP = ip
+        if let cc { spaces[i].pinnedExitCountry = cc }
         save()
     }
 
