@@ -123,7 +123,7 @@ enum SingBoxConfig {
                 "servers": [
                     // 新格式（1.12+）：必须带 type。老格式 address 在 1.14 已删，
                     // 写错了整个配置起不来——2026-12-03 的测速全部超时就是它。
-                    ["tag": "proxy-dns", "type": "https", "server": "1.1.1.1", "detour": "proxy"],
+                    ["tag": "proxy-dns", "type": "tcp", "server": "1.1.1.1", "detour": "proxy"],
                     // type: local = 手机自己的系统解析器（sing-box 内置，
                     // Darwin 上走系统 DNS 配置）。千万别写
                     // "detour": "direct"——direct 出站是空的
@@ -169,7 +169,8 @@ enum SingBoxConfig {
                 // 上面两条 rules 还在：AI 首页和 Meta 登录域名
                 // 永远走 proxy-dns（就算 final 以后又改了也一样）。
                 "final": forSpeedTest ? "local-dns" : "proxy-dns",
-                "strategy": "ipv4_only",
+                "strategy": "prefer_ipv4",
+                "independent_cache": true,
             ],
             "inbounds": [
                 ["type": "mixed", "tag": "mixed-in",
