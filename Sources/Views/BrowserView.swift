@@ -546,6 +546,8 @@ struct MuseWebView: UIViewRepresentable {
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             guard message.name == "kairoDiag",
+                  let msgWebView = message.webView,
+                  attachedWebView === msgWebView,
                   let dict = message.body as? [String: Any] else { return }
             let transport = dict["transport"] as? String ?? "unknown"
             let phase = dict["phase"] as? String ?? "unknown"
@@ -554,7 +556,8 @@ struct MuseWebView: UIViewRepresentable {
             let ok = dict["ok"] as? Bool ?? false
             let spaceID = space.id
             Task { @MainActor in
-                if ok && (phase == "fetch_headers" || phase == "sse_first_chunk" || phase == "sse_end" || phase == "ws_open" || phase == "xhr_end") {
+                // ws_open 仅代表 101 握手建立，不等同于 AI 回复成功；仅在收到真实响应头或流数据后标记 chatTransportReady。
+                if ok && (phase == "fetch_headers" || phase == "sse_headers" || phase == "sse_first_chunk" || phase == "sse_end" || phase == "xhr_end") {
                     state.readyStages.chatTransportReady = true
                 }
                 SwitchDiagnostics.shared.recordChatTransportMetadata(
