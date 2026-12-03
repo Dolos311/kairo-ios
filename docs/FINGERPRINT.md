@@ -73,3 +73,6 @@ Ling 的订阅里全是 VMess / VLESS / Trojan / SS 节点，
 - **安全不变**：内核只跑在 App 进程里，只给这个空间的浏览器用，
   不走系统 TUN，不碰别的 App；失败照样断网，不直连。
 - 完整说明见 `docs/CORE.md`。
+
+## v0.7.0 实时自检矩阵
+- `FingerprintAudit` 提供 5 级能力分类与 `liveSelfCheckScriptSource()`，支持在 `SecurityCheckView` 中对比预期指纹与页面实际读值。
