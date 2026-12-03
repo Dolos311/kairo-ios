@@ -1,7 +1,7 @@
 import SwiftUI
 import LocalAuthentication
 
-protocol AuthPolicyEvaluating {
+protocol AuthPolicyEvaluating: Sendable {
     func canEvaluateDeviceOwnerAuth() -> (available: Bool, errorMessage: String?)
     func evaluateDeviceOwnerAuth(reason: String) async -> (success: Bool, errorCode: Int?, errorMessage: String?)
 }
