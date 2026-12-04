@@ -23,69 +23,47 @@
 
 AI 再方便，也不能把隐私直接发过去。以后每个空间默认开两道：
 
-- **发之前脱敏**：**Presidio**（microsoft/presidio，MIT）——
-  发给 AI 之前，先把名字、电话、地址、身份证号这些隐私
-  检测出来、打码或换成假名再发；AI 回来的答案里再换回来。
+- **发之前脱敏**：**Presidio**（microsoft/presidio，MIT）——发给 AI 之前，
+  先把名字、电话、地址、身份证号这些隐私检测出来、打码或换成假名再发；
+  AI 回来的答案里再换回来。
 - **回来加护栏**：**Guardrails AI**（guardrails-ai/guardrails，Apache-2.0）——
   AI 的回答先校验一遍：格式不对、内容不合规的，拦下来再显示。
 
-已经做上的拦截（不用等以后）：
+## 已经做上的拦截（不用等以后）
 
-- **去追踪参数**：**Brave iOS**（brave/brave-ios，MPL-2.0）的做法——
-  打开链接前去掉 utm_*/fbclid/gclid 这些追踪参数。
-- **内核黑名单**：**uBlock Origin**（gorhill/uBlock，GPL-3.0）、
-  **AdGuard Filters**、**EasyList**、**hagezi DNS 黑名单**的清单——
+- **去追踪参数**：Brave iOS 的做法——打开链接前去掉 utm_*/fbclid/gclid。
+- **内核黑名单**：uBlock Origin、AdGuard Filters、EasyList、hagezi DNS 黑名单——
   追踪 / 广告域名在内核路由层直接拒掉，请求不出手机。
-- **一键清除**：**DuckDuckGo**（duckduckgo/apple-browsers，Apache-2.0）的
-  Fire Button——菜单里“清除这个空间的浏览数据”，点一下就干净。
-- **GPC**：同样来自 DuckDuckGo / Brave / Firefox——
-  `navigator.globalPrivacyControl = true`，告诉网站不要卖我的数据。
-- **删 dns-prefetch**：**Psylo**（Mysk，2026 年 8 月）的做法——
-  网页里的 dns-prefetch 会绕过代理直接解析域名，加载前就删掉。
-- **AnyTLS 节点能用了**：**AnyTLS**（anytls/anytls-go）——
-  订阅里的 AnyTLS 节点走 sing-box 原生出站，不用额外编译参数。
-- **导入数得清**：订阅有多少节点，界面上就要有多少交代——
-  跳过的节点列出名字和原因，不能悄悄少了。
-- **新建空间先校验**：**ldjx7** 加账号前检查会话的做法 +
-  小火箭 / Stash 先测速的做法——指纹、节点、AI 首页全通过了
-  才进浏览器；登录完点右上角的“保存”，空间才算真正建好。
+- **一键清除**：DuckDuckGo 的 Fire Button——菜单里“清除这个空间的浏览数据”，点一下就干净。
+- **GPC**：`navigator.globalPrivacyControl = true`，告诉网站不要卖我的数据。
+- **删 dns-prefetch**：Psylo 的做法——网页里的 dns-prefetch 会绕过代理直接解析域名，加载前就删掉。
+- **AnyTLS 节点能用了**：sing-box 原生出站，不用额外编译参数。
+- **导入数得清**：订阅有多少节点，界面上就要有多少交代——跳过的节点列出名字和原因，不能悄悄少了。
+- **新建空间先校验**：指纹、节点、AI 首页全通过了才进浏览器。
 
-## 别人想到了，我们还没做的
+## 别人想到了，我们还没做的（按优先级）
 
-安全这件事，抄作业要抄全。这是 2026-12-03 这一轮从别的项目里
-对出来的、我们还没有的（按优先级）：
-
-1. **Total Cookie Protection**（Firefox iOS，mozilla-mobile/firefox-ios）：
-   一个空间里，不同网站的 Cookie 也要按站点隔离。
-   现在是按空间隔离（一个空间一个数据仓库），空间里不同网站之间
-   还能串——以后空间里再按站点分。
-2. **letterboxing**（Firefox，mozilla-firefox/firefox，Tor Uplift 的做法）：
-   窗口尺寸取整，不暴露真实屏幕尺寸。我们的指纹用真实机型尺寸，
-   分屏 / 横竖屏切换时尺寸会变，取整能少暴露一点。
-3. **Vanadium 硬化清单**（GrapheneOS/Vanadium）：JIT 默认关、
-   按站点隔离、WebView 加固——逐项对照，看哪些能在 WKWebView 上做。
-4. **WebTransport / WebAuthn 的绕过**（Psylo / Mysk）：
-   这两个绕过项公开 API 关不掉，要等别的办法（内容拦截规则
-   或等苹果在 WebKit 里给开关）。
-5. **拦截规则订阅更新**（AdGuard / EasyList / hagezi）：
-   现在内核黑名单是写死的几十个域名，以后跟着订阅更新，
-   像代理订阅一样能拉取、能更新。
+1. **Total Cookie Protection**（Firefox iOS）：一个空间里，不同网站的 Cookie
+   也要按站点隔离。现在是按空间隔离，空间里不同网站之间还能串——以后空间里再按站点分。
+2. **letterboxing**（Firefox / Tor Uplift）：窗口尺寸取整，不暴露真实屏幕尺寸。
+   我们的指纹用真实机型尺寸，分屏 / 横竖屏切换时尺寸会变，取整能少暴露一点。
+3. **Vanadium 硬化清单**（GrapheneOS/Vanadium）：JIT 默认关、按站点隔离、
+   WebView 加固——逐项对照，看哪些能在 WKWebView 上做。
+4. **WebTransport / WebAuthn 的绕过**（Psylo / Mysk）：这两个绕过项公开 API
+   关不掉，要等别的办法（内容拦截规则或等苹果在 WebKit 里给开关）。
+5. **拦截规则订阅更新**（AdGuard / EasyList / hagezi）：现在内核黑名单是写死的
+   几十个域名，以后跟着订阅更新，像代理订阅一样能拉取、能更新。
 6. **隐私测试页**：每次改完安全项，在 `leaks.psylo.app` 和
    `coveryourtracks.eff.org` 上跑一遍，看还漏什么。
 
 ## 最独立，特别安全：不变的三条
 
-1. **一个空间就是一个人**：数据仓库、指纹、代理、内核，
-   全部按空间分，空间之间不串；一个空间一个 AI，绝不混登。
-2. **失败就离线**：代理没配好、内核没起来、节点不通，
-   都是离线，永远不会悄悄直连。
-3. **能本地就不上云**：拦截、脱敏、去追踪都在手机上做——
-   数据不出手机的，就不出手机。
+1. **一个空间就是一个人**：数据仓库、指纹、代理、内核，全部按空间分，
+   空间之间不串；一个空间一个 AI，绝不混登。
+2. **失败就离线**：代理没配好、内核没起来、节点不通，都是离线，永远不会悄悄直连。
+3. **能本地就不上云**：拦截、脱敏、去追踪都在手机上做——数据不出手机的，就不出手机。
 
-## v0.7.0 已完成项与后续规划
-- 已完成：统一 `18001` 端口架构、事务化 `applyProxy`、脱敏切换诊断、`ContentBlocker` 开关与白名单、配置备份导出、XCTest 回归测试目标。
-- 后续需在 macOS / 真机继续验证：多节点真机 20 次连续切换、WebSocket/SSE 长对话实测与 `xcodebuild test`。
+## 待验证（真机 / macOS）
 
-## v0.7.1 已完成与真机待验
-- 已完成：完整事务回滚、五阶段就绪状态、SSE/WS/XHR 分阶段脱敏诊断、真实空间切换 XCTest 集成测试与文档同步。
-- 需在 macOS / 真机完成：`xcodegen generate`、`xcodebuild test`、以及真机双空间同节点 20 次切换与流式 AI 对话实测。
+多节点真机 20 次连续切换、WebSocket/SSE 长对话实测、`xcodebuild test`、
+真机双空间同节点 20 次切换与流式 AI 对话实测。
