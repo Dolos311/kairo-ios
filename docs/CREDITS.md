@@ -1,17 +1,15 @@
 # 致谢
 
 App 内：设置 → 关于 → 致谢与参考项目（Apple Watch 式蜂窝，点头像放大）。
+一共 63 个项目，和 App 内 `Sources/Models/Credits.swift` 的清单一致。
 
-## 收录规则：只放真正用到的
-
-只有代码或设计被这个 App 实际采用的项目才进蜂窝。只看过、只对比过、
-只拿来当反例的项目不进这里——它们在 `docs/PROXY.md` 的对比表里
-以调研资料的形式出现，不算致谢。
-例外：后面 2 个标着“以后”的项目（Presidio、Guardrails）是接下来要做的方向，
-见 `docs/FUTURE.md`——Ling 说“想着我们没有的，给它加上去”。
-本地模型（Ollama、MLC LLM）和多模型工作台（Cherry Studio、Open WebUI）
-在 2026-12-03 拿掉了：Ling 说没必要——以后就是浏览器，别的 AI 直接换网址
-登录官网就行，不用内置一堆 AI、不用本地跑模型。
+**收录规则：只放真正用到的。**只有代码或设计被这个 App 实际采用的
+项目才进蜂窝。只看过、只对比过、只拿来当反例的项目不进这里——
+它们在下面“调研资料”里，只记名字，不算致谢。
+例外：Presidio、Guardrails 标着“以后”，是接下来要做的 AI 安全方向，
+见 `docs/FUTURE.md`。本地模型（Ollama、MLC LLM）和多模型工作台
+（Cherry Studio、Open WebUI）在 2026-12-03 拿掉了：以后就是浏览器，
+别的 AI 直接换网址登录官网就行。
 
 | 项目 | 作者 | 许可证 | 我们用了它什么 |
 |---|---|---|---|
@@ -43,8 +41,8 @@ App 内：设置 → 关于 → 致谢与参考项目（Apple Watch 式蜂窝，
 | Helium | JadenGeller | MIT | 悬浮的极简浏览器：只留地址栏和内容，别的都收进菜单——我们主界面的排版思路 |
 | Mullvad Browser | mullvad | — | 统一指纹思路（Tor 式：所有人一个指纹）：我们对比过，最后选了“真实机型整套取指纹”的做法 |
 | sing-box for Apple | SagerNet | — | 进程内内核的接法：CommandServer + PlatformInterface 在主进程里跑（不用隧道扩展），我们的 CoreManager 和 CorePlatformInterface 就是按它精简的；测速也是它的做法：不自己在 Swift 里发请求，读内核 urltest 的结果（Clash API /delay） |
-| Presidio | microsoft | MIT | 以后：发给 AI 之前先脱敏——名字、电话、地址这些隐私先检测、打码再发 |
-| Guardrails AI | guardrails-ai | Apache-2.0 | 以后：给 AI 的回答加护栏——校验、拦截不合规的内容再显示 |
+| Presidio（以后） | microsoft | MIT | 以后：发给 AI 之前先脱敏——名字、电话、地址这些隐私先检测、打码再发 |
+| Guardrails AI（以后） | guardrails-ai | Apache-2.0 | 以后：给 AI 的回答加护栏——校验、拦截不合规的内容再显示 |
 | Brave iOS | brave | MPL-2.0 | 指纹保护 + 追踪拦截：打开链接前去掉 utm_*/fbclid/gclid 这些追踪参数，就是按 Brave 的做法做的 |
 | Brave Core | brave | MPL-2.0 | 扰动（farbling）模型：Canvas 只动一个颜色通道的一位、音频只乘 0.99-1.00、屏幕只垫 0-8 像素，同一个身份每次都一样；iOS 上就是 WKUserScript 注入——我们注入脚本的投递方式就是它 |
 | uBlock Origin | gorhill | GPL-3.0 | 拦截规则清单：内核里追踪域名黑名单的思路和清单来源 |
@@ -69,34 +67,33 @@ App 内：设置 → 关于 → 致谢与参考项目（Apple Watch 式蜂窝，
 | Exif-Stripper | mshibl | MIT | 上传图片前本地 Canvas 重绘脱敏思路，剥离照片 EXIF 设备型号与 GPS 位置信息 |
 | Endless | jcs | BSD | iOS WebKit 强制 HTTPS 与防明文 HTTP 重定向降级保护思路 |
 | PrivacyTests | privacytests | MIT | 跨站 Referrer 隔离、防追踪信标与 WebKit 隐私基准对照清单 |
+| Line Browser | line-inc | MIT | 原生 Swift + WKWebView 隐私浏览：WKContentRuleList 声明式底层追踪拦截思路 |
+| Aura Browser | vikrant-project | MIT | iOS 原生 WebKit 规则编译与防追踪结构参考（ContentBlocker） |
+| IPurity | sihuangtech | MIT | 0–100 可解释 IP 纯净度评分与代理/机房风险分级思路（ProxyManager.IPPurityReport） |
+| Masque | monkshark | MIT | 同源内联 Blob Web Worker 指纹/语言上下文同步拦截参考 |
+| CthulhuJs | shawn-li-zh | MIT | Worker 通信拦截与页面伪装同步注入架构参考 |
+| Voidex | chromebin | MIT | 语音合成 getVoices 过滤及移动硬件属性一致性对照 |
+| ShardBrowser | ProxyShard | MIT | 移动端语音、WebGPU、字体与身份一致性检查对照表 |
+| fingerprinter-js | Lorenzo-Coslado | MIT | 本地轻量指纹自检与一致性核查诊断思路 |
+| Trackless Links | aloth | GPL-3.0 | 分享追踪参数（si/spm 等）清理与阻止网页外跳第三方 App 隔离保护 |
 
-## 蜂窝布局算法与性能
+## 蜂窝布局
 
-Apple Watch 主屏的蜂窝不是普通网格，是六边形坐标系布局：
+Apple Watch 式蜂窝是六边形坐标系布局：axial / cube 坐标（q, r, s，
+q + r + s = 0），方法见 Amit Patel 的《六边形网格指南》
+（redblobgames.com/grids/hexagons）。图标按环一圈圈往外排——
+中心 1 个，第一环 6 个，第二环 12 个……；屏幕坐标
+x = spacing × (q + r/2)，y = spacing × (√3/2 × r)。
+整个蜂窝可拖动平移、可双指缩放；离屏幕中心越近的图标越大，
+点头像放大看详情。
 
-- 坐标系：axial / cube 坐标（q, r, s，q + r + s = 0），方法见
-  Amit Patel 的《六边形网格指南》（redblobgames.com/grids/hexagons），
-  Kodeco《SwiftUI Animations》第 10 章也是按这个方法复刻手表蜂窝的。
-- 排布：图标按环一圈圈往外排——中心 1 个，第一环 6 个，第二环 12 个……；
-  屏幕坐标 x = spacing × (q + r/2)，y = spacing × (√3/2 × r)。
-- 交互：整个蜂窝可拖动平移、可双指缩放；离屏幕中心越近的图标越大，
-  和手表上转表冠缩放的手感一样。点头像放大看详情。
-- 实现参考：Hexacon（gautier-gdx/Hexacon，MIT）、WatchSpringboard 原型
-  （lmmenge/WatchSpringboard-Prototype），以及 stepinto.vision Lab 067 的
-  SwiftUI 自定义 HoneycombLayout。
-
-## 为什么上一版蜂窝非常卡
-
-上一版是纯 SwiftUI：拖动、缩放时每一帧都改 @State，整棵视图树重新布局——
-14 个 AsyncImage 按钮重新算位置、重新画阴影，每帧都来一遍。
-阴影 + 每帧布局是已知的卡顿组合。
-
-这一版直接按 Hexacon 和 WatchSpringboard 原型的做法写（UIScrollView 包装）：
+为什么不卡：上一版是纯 SwiftUI，拖动、缩放时每一帧都改 @State，
+整棵视图树重新布局、重新画阴影。这一版按 Hexacon 和
+WatchSpringboard 原型的做法写（UIScrollView 包装）：
 位置只算一次写死成 view.center；滚动、缩放只改每个图标的
-CGAffineTransform（transform 不触发布局）；缩放用 UIScrollView 自带的
-双指缩放（硬件加速）；头像只下载一次缓存在内存里；图标上没有任何阴影，
-只有描边。Hexacon 的 `transformView` 是关键：离屏幕边缘越近图标越小，
-缩放曲线是 1 - (1 - t)²（缓出），边缘最小 0.55。
+CGAffineTransform（transform 不触发布局）；缩放用 UIScrollView
+自带的双指缩放（硬件加速）；头像只下载一次缓存在内存里；
+图标上没有任何阴影，只有描边。
 
 ## 调研资料（不进蜂窝，只记在这里）
 
@@ -104,12 +101,9 @@ CGAffineTransform（transform 不触发布局）；缩放用 UIScrollView 自带
   `WKWebsiteDataStore.proxyConfigurations`——DNS 预取（iOS 26）、
   WebAuthn 关联源请求（iOS 18）、WebTransport（iOS 26.4）。
   Psylo 1.3.1 的修法是拦截 dns-prefetch、默认关掉 WebTransport 和 WebAuthn。
-  在 `leaks.psylo.app` 测试。苹果在 iOS 26.6.1 的 Safari 里修了，
-  但修法不覆盖用同一接口的其他浏览器，所以 App 自己也要做。
-  dns-prefetch 这一项我们已经做了（WebViewFactory 里的注入脚本，
-  页面加载前删 `<link rel="dns-prefetch">`，动态加的也盯着删）；
-  WebTransport / WebAuthn 在 v0.3.8 也堵上了（注入脚本里删掉 +
-  拒绝，见 `docs/ANTIDETECT.md`）。
+  苹果在 iOS 26.6.1 的 Safari 里修了，但修法不覆盖用同一接口的其他浏览器，
+  所以 App 自己也要做。dns-prefetch 这一项我们已经做了；
+  WebTransport / WebAuthn 在 v0.3.8 也堵上了（见 `docs/ANTIDETECT.md`）。
 - **Streisand / Shadowrocket / Stash / V2Box：** iOS 订阅导入客户端。
   Streisand 是开源的；Shadowrocket、Stash、V2Box 是闭源的，
   只拿来对照行为，不算引用代码。
@@ -127,18 +121,6 @@ GPL/AGPL 组件（sing-box 等）以独立的 sidecar 或内嵌框架使用，
 
 构建本身是未签名的，不上架：`scripts/build-ios-ipa.sh` 用
 `CODE_SIGNING_ALLOWED=NO` 归档，把 `Payload/*.app` 打包成
-`MuseSpaces-unsigned.ipa`；用户用自己的工具签名。
+`build/Kairo-unsigned.ipa`；用户用自己的工具签名。
 每空间 TUN / Packet Tunnel 需要 `packet-tunnel-provider` 权限，
-免费自签名给不了，所以 v0.2 仍走每空间 HTTP/SOCKS 代理，
-不走系统 TUN。
-
-- **line-inc/linebrowser** (MIT) — WKContentRuleList 声明式底层追踪拦截思路
-- **vikrant-project/AuraBrowser** (MIT) — iOS 原生 WebKit 规则编译结构
-
-- **sihuangtech/ip-purity-checker** (MIT) — https://github.com/sihuangtech/ip-purity-checker — 0–100 可解释 IP 纯净度评分与风险分级模型。
-- **monkshark/masque** (MIT) — https://github.com/monkshark/masque — 同源内联 Blob Web Worker 指纹/语言上下文同步拦截参考。
-- **shawn-li-zh/CthulhuJs** (MIT) — https://github.com/shawn-li-zh/CthulhuJs — Worker 通信拦截与页面伪装同步注入架构参考。
-- **chromebin/voidex** (MIT) — https://github.com/chromebin/voidex — 语音合成 getVoices 过滤及移动硬件属性一致性对照。
-- **ProxyShard/ShardBrowser** (MIT) — https://github.com/ProxyShard/ShardBrowser — 移动端语音、WebGPU、字体与身份一致性检查对照表。
-- **Lorenzo-Coslado/fingerprinter-js** (MIT) — https://github.com/Lorenzo-Coslado/fingerprinter-js — 本地轻量指纹自检与一致性核查诊断思路。
-- **aloth/trackless-links** (GPL-3.0) — https://github.com/aloth/trackless-links — 分享追踪参数（si/spm 等）清理与阻止网页外跳第三方 App 隔离保护。
+免费自签名给不了，所以仍走每空间 HTTP/SOCKS 代理，不走系统 TUN。
