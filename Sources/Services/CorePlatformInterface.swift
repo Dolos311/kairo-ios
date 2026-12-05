@@ -50,6 +50,7 @@ final class CorePlatformInterface: NSObject, @unchecked Sendable, LibboxPlatform
 
     // MARK: 默认接口监听（照抄 SFI 的做法）
 
+    private let stateLock = NSLock()
     private var nwMonitor: NWPathMonitor?
     private var lastNetworkPath: String?
     /// libbox 传进来的监听回调。存成属性，不直接塞进 @Sendable 的
@@ -67,17 +68,20 @@ final class CorePlatformInterface: NSObject, @unchecked Sendable, LibboxPlatform
 
     func startDefaultInterfaceMonitor(_ listener: LibboxInterfaceUpdateListenerProtocol?) throws {
         guard let listener else { return }
-        interfaceListener = listener
         let monitor = NWPathMonitor()
+        stateLock.lock()
+        nwMonitor?.cancel()
         nwMonitor = monitor
+        lastNetworkPath = nil
+        interfaceListener = listener
+        stateLock.unlock()
         let semaphore = DispatchSemaphore(value: 0)
         monitor.pathUpdateHandler = { [weak self] path in
-            guard let self, let listener = self.interfaceListener else { return }
-            self.onUpdateDefaultInterface(listener, path)
+            guard let self else { return }
+            self.handlePathUpdate(path, from: monitor)
             semaphore.signal()
             monitor.pathUpdateHandler = { [weak self] path in
-                guard let self, let listener = self.interfaceListener else { return }
-                self.onUpdateDefaultInterface(listener, path)
+                self?.handlePathUpdate(path, from: monitor)
             }
         }
         monitor.start(queue: monitorQueue)
@@ -92,19 +96,34 @@ final class CorePlatformInterface: NSObject, @unchecked Sendable, LibboxPlatform
             break
         case .timedOut:
             monitor.cancel()
-            nwMonitor = nil
-            interfaceListener = nil
+            stateLock.lock()
+            if nwMonitor === monitor {
+                nwMonitor = nil
+                lastNetworkPath = nil
+                interfaceListener = nil
+            }
+            stateLock.unlock()
             throw NSError(domain: "CorePlatformInterface", code: 0, userInfo: [
                 NSLocalizedDescriptionKey: "等网络接口超时（5 秒），内核启动失败",
             ])
         }
     }
 
-    private func onUpdateDefaultInterface(_ listener: LibboxInterfaceUpdateListenerProtocol, _ path: NWPath) {
+    private func handlePathUpdate(_ path: NWPath, from monitor: NWPathMonitor) {
+        stateLock.lock()
+        guard nwMonitor === monitor, let listener = interfaceListener else {
+            stateLock.unlock()
+            return
+        }
         let networkPath = describeNetworkPath(path)
+        let changed = (networkPath != lastNetworkPath)
+        if changed {
+            lastNetworkPath = networkPath
+        }
+        stateLock.unlock()
+
         listener.updateNetworkPath(networkPath)
-        if networkPath == lastNetworkPath { return }
-        lastNetworkPath = networkPath
+        guard changed else { return }
         guard path.status != .unsatisfied,
               let defaultInterface = path.availableInterfaces.first
         else {
@@ -141,19 +160,25 @@ final class CorePlatformInterface: NSObject, @unchecked Sendable, LibboxPlatform
     }
 
     func closeDefaultInterfaceMonitor(_: LibboxInterfaceUpdateListenerProtocol?) throws {
-        nwMonitor?.cancel()
+        stateLock.lock()
+        let monitor = nwMonitor
         nwMonitor = nil
         lastNetworkPath = nil
         interfaceListener = nil
+        stateLock.unlock()
+        monitor?.cancel()
     }
 
     func getInterfaces() throws -> LibboxNetworkInterfaceIteratorProtocol {
-        guard let nwMonitor else {
+        stateLock.lock()
+        let monitor = nwMonitor
+        stateLock.unlock()
+        guard let monitor else {
             throw NSError(domain: "CorePlatformInterface", code: 0, userInfo: [
                 NSLocalizedDescriptionKey: "NWMonitor 还没启动",
             ])
         }
-        let path = nwMonitor.currentPath
+        let path = monitor.currentPath
         if path.status == .unsatisfied {
             return NetworkInterfaceArray([])
         }
@@ -281,5 +306,11 @@ final class CorePlatformInterface: NSObject, @unchecked Sendable, LibboxPlatform
 
     func connectSSHAgent(_ ret0_: UnsafeMutablePointer<Int32>?) throws {
         throw Self.notSupported("SSH agent 转发")
+    }
+
+    deinit {
+        nwMonitor?.cancel()
+        nwMonitor = nil
+        interfaceListener = nil
     }
 }
