@@ -57,7 +57,7 @@ struct SettingsView: View {
 
                 Section("关于") {
                     Button("致谢与参考项目") { showCredits = true }
-                    Text("Kairo v0.7.3")
+                    Text("Kairo v0.7.6")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
@@ -77,6 +77,7 @@ struct SettingsView: View {
 
 /// 安全设置子页面：应用锁（Fail-Closed）、HTTPS 强制升级、轻量追踪器拦截与隔离策略说明。
 private struct SecuritySettingsView: View {
+    @EnvironmentObject private var lockController: AppLockController
     @AppStorage("faceIDLock") private var faceIDLock = false
     @AppStorage("httpsOnly") private var httpsOnly = true
     @State private var blockerEnabled = ContentBlocker.isEnabled
@@ -85,7 +86,35 @@ private struct SecuritySettingsView: View {
     var body: some View {
         List {
             Section("应用访问保护") {
-                Toggle("面容 ID / 设备密码锁定", isOn: $faceIDLock)
+                Toggle("面容 ID / 设备密码锁定", isOn: Binding(
+                    get: { faceIDLock },
+                    set: { enabled in
+                        if enabled {
+                            let cap = lockController.capabilityStatus()
+                            guard cap.biometryAvailable || cap.devicePasscodeAvailable else {
+                                faceIDLock = false
+                                statusBanner = "当前设备未启用面容 ID 或设备密码，无法开启应用锁。"
+                                return
+                            }
+                            faceIDLock = true
+                            lockController.syncLockPreference(true)
+                            Task {
+                                let res = await lockController.verifyIdentityNow(reason: "验证身份以开启 Kairo 应用锁")
+                                if !res.success {
+                                    faceIDLock = false
+                                    lockController.syncLockPreference(false)
+                                    statusBanner = res.message ?? "身份验证未通过，未开启应用锁。"
+                                } else {
+                                    statusBanner = "已开启应用锁（\(cap.detail)）"
+                                }
+                            }
+                        } else {
+                            faceIDLock = false
+                            lockController.syncLockPreference(false)
+                            statusBanner = "已关闭应用锁"
+                        }
+                    }
+                ))
                 Text("开启后采用 Fail-Closed 策略：后台切回自动重新锁定；若设备生物识别不可用或验证失败/取消，均保持锁定并支持设备密码回退，绝不自动放行。")
                     .font(.footnote).foregroundStyle(.secondary)
             }
