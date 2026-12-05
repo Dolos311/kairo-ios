@@ -22,6 +22,7 @@ final class SpaceStore: ObservableObject {
     @Published private(set) var spaces: [Space] = []
     @Published private(set) var activeSpaceID: UUID?
     @Published private(set) var persistenceError: String?
+    @Published private(set) var externalVPNReport: ProxyManager.ExternalVPNReport = ProxyManager.detectExternalVPN()
     private var persistenceLocked = false
     private var recoveryTasks: [UUID: Task<ProxyRecoveryResult, Never>] = [:]
 
@@ -505,6 +506,18 @@ final class SpaceStore: ObservableObject {
         } catch {
             return false
         }
+    }
+
+    @discardableResult
+    func refreshExternalVPNCheck(for spaceID: UUID? = nil) -> ProxyManager.ExternalVPNReport {
+        let report = ProxyManager.detectExternalVPN()
+        externalVPNReport = report
+        SwitchDiagnostics.shared.logEvent(
+            spaceID: spaceID ?? activeSpaceID,
+            stage: "external_vpn_edge_check",
+            detail: "\(report.state.rawValue) | \(report.interfaces.joined(separator: ","))"
+        )
+        return report
     }
 
     func switchTo(_ space: Space) {
