@@ -1,7 +1,7 @@
 import Foundation
 import WebKit
 
-/// 隐私安全的空间切换与网络请求生命周期诊断系统（v0.7.3）。
+/// 隐私安全的空间切换与网络请求生命周期诊断系统（v0.7.4）。
 ///
 /// 严格脱敏边界：
 /// - 绝不读取或记录请求体、响应体、Cookie、Authorization、API Key、Token、用户输入聊天内容、登录表单、完整请求头或 URL Query/Fragment 参数；
