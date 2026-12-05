@@ -35,12 +35,7 @@ struct SettingsView: View {
                     NavigationLink {
                         SecuritySettingsView()
                     } label: {
-                        Label("安全", systemImage: "lock.shield")
-                    }
-                    NavigationLink {
-                        DiagnosticsBackupView()
-                    } label: {
-                        Label("诊断与配置备份", systemImage: "stethoscope")
+                        Label("安全与备份", systemImage: "lock.shield")
                     }
                 }
 
@@ -140,12 +135,20 @@ private struct SecuritySettingsView: View {
                 }
             }
 
+            Section("诊断与配置备份") {
+                NavigationLink {
+                    DiagnosticsBackupView()
+                } label: {
+                    Label("诊断日志与空间配置备份", systemImage: "stethoscope")
+                }
+            }
+
             Section("隔离边界说明") {
                 Text("无代理或 IP 校验不通过时默认强制断网（绝不直连）；代理节点默认严格校验证书；浏览器语言固定英文 en-US，时区按代理国家生成。")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }
-        .navigationTitle("安全")
+        .navigationTitle("安全与备份")
         .navigationBarTitleDisplayMode(.inline)
     }
 }
