@@ -33,10 +33,14 @@ enum SpeedTester {
     /// （plain HTTP 要过 ATS，工程里已经开了
     /// NSAllowsArbitraryLoadsInWebContent，见 project.yml。）
     static func httpLatency(proxyConfigs: [ProxyConfiguration], timeout: TimeInterval = 10) async -> Int? {
+        guard !proxyConfigs.isEmpty else { return nil }
         let sessionConfig = URLSessionConfiguration.ephemeral
         sessionConfig.proxyConfigurations = proxyConfigs
+        sessionConfig.waitsForConnectivity = false
         sessionConfig.timeoutIntervalForRequest = timeout
+        sessionConfig.timeoutIntervalForResource = timeout + 2
         let session = URLSession(configuration: sessionConfig)
+        defer { session.invalidateAndCancel() }
         guard let url = URL(string: "http://detectportal.firefox.com/success.txt") else { return nil }
         let start = Date()
         do {
