@@ -7,6 +7,13 @@ import UIKit
 /// - 不叠加 `.interactive()` 形变缓冲且拖动期间禁用动画事务，实现跟手实时拖动且无残影；
 /// - 点按或长按上下滑动呼出 iOS 26 原生系统级液态玻璃菜单；
 /// - 菜单顶部极简展示「延迟彩点 · 节点延迟 · 真实代理国旗与国家 ›」，切换空间保留自定义头像与前置勾选。
+private struct FloatingOrbSizePreferenceKey: PreferenceKey {
+    static var defaultValue: CGSize = CGSize(width: 128, height: 34)
+    static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
+        value = nextValue()
+    }
+}
+
 struct ContentView: View {
     @EnvironmentObject private var store: SpaceStore
     @EnvironmentObject private var subscriptionStore: SubscriptionStore
@@ -21,6 +28,7 @@ struct ContentView: View {
     @AppStorage("kairo.orbX") private var orbOffsetX: Double = 0
     @AppStorage("kairo.orbY") private var orbOffsetY: Double = 56
     @GestureState private var dragTranslation: CGSize = .zero
+    @State private var orbSize: CGSize = CGSize(width: 128, height: 34)
 
     var body: some View {
         ZStack {
@@ -52,127 +60,150 @@ struct ContentView: View {
 
             if let space = store.activeSpace {
                 GeometryReader { geo in
-                    let maxLeft = max(0, geo.size.width - 140)
-                    let maxBottom = max(56, geo.size.height - 56)
-                    let clampedX = min(max(CGFloat(orbOffsetX) + dragTranslation.width, -maxLeft), 0)
-                    let clampedY = min(max(CGFloat(orbOffsetY) + dragTranslation.height, 8), maxBottom)
+                    let clampedX = FloatingOrbLayout.horizontalOffset(
+                        CGFloat(orbOffsetX) + dragTranslation.width,
+                        containerWidth: geo.size.width,
+                        orbWidth: orbSize.width
+                    )
+                    let clampedY = FloatingOrbLayout.verticalOffset(
+                        CGFloat(orbOffsetY) + dragTranslation.height,
+                        containerHeight: geo.size.height,
+                        orbHeight: orbSize.height
+                    )
                     let currentNode = resolveNode(for: space)
                     let status = statusSummary(for: space, node: currentNode)
 
-                    VStack {
-                        HStack {
-                            Spacer()
-                            Menu {
-                                // 1. 顶部极简状态：彩点 + 延迟 + 真实国旗与国家 + >
+                    Menu {
+                        Button {
+                            showSecurityCheck = true
+                        } label: {
+                            Label {
+                                Text("\(status.title)  ›")
+                            } icon: {
+                                Image(uiImage: Self.renderDotImage(color: status.color))
+                            }
+                        }
+
+                        if browserState.canGoBack {
+                            Section("网页导航") {
                                 Button {
-                                    showSecurityCheck = true
+                                    browserState.goBack()
                                 } label: {
-                                    Label {
-                                        Text("\(status.title)  ›")
-                                    } icon: {
-                                        Image(uiImage: Self.renderDotImage(color: status.color))
-                                    }
+                                    Label("返回上一页", systemImage: "chevron.backward")
                                 }
-
-                                if browserState.canGoBack {
-                                    Section("网页导航") {
-                                        Button {
-                                            browserState.goBack()
-                                        } label: {
-                                            Label("返回上一页", systemImage: "chevron.backward")
-                                        }
-                                        Button {
-                                            browserState.load(urlString: space.homepageURL)
-                                        } label: {
-                                            Label("回到空间首页", systemImage: "house")
-                                        }
-                                    }
-                                }
-
-                                if browserState.sessionIssue != nil {
-                                    Button(role: .destructive) {
-                                        Task {
-                                            await store.wipeSpaceData(space)
-                                            browserState.sessionIssue = nil
-                                            browserState.load(urlString: space.homepageURL)
-                                        }
-                                    } label: {
-                                        Label("一键清理会话并重登", systemImage: "exclamationmark.triangle")
-                                    }
-                                }
-
-                                // 2. 切换空间：显示自定义头像，当前空间前置勾选
-                                if store.spaces.count > 1 {
-                                    Section("切换空间") {
-                                        ForEach(store.spaces) { item in
-                                            Toggle(isOn: Binding(
-                                                get: { item.id == store.activeSpaceID },
-                                                set: { _ in
-                                                    browserState.prepareForSpaceSwitch(homepageURL: item.homepageURL)
-                                                    store.switchTo(item)
-                                                }
-                                            )) {
-                                                Label {
-                                                    Text(item.name)
-                                                } icon: {
-                                                    Image(uiImage: Self.renderAvatarImage(for: item, size: 24))
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                Divider()
-
-                                // 3. 新建空间与设置
                                 Button {
-                                    showCreateSpace = true
+                                    browserState.load(urlString: space.homepageURL)
                                 } label: {
-                                    Label("新建空间", systemImage: "plus")
+                                    Label("回到空间首页", systemImage: "house")
                                 }
+                            }
+                        }
 
-                                Button {
-                                    showSettings = true
-                                } label: {
-                                    Label("设置", systemImage: "gearshape")
+                        if browserState.sessionIssue != nil {
+                            Button(role: .destructive) {
+                                Task {
+                                    await store.wipeSpaceData(space)
+                                    browserState.sessionIssue = nil
+                                    browserState.load(urlString: space.homepageURL)
                                 }
                             } label: {
-                                HStack(spacing: 5) {
-                                    SpaceAvatarView(space: space, size: 22)
-                                    Text(space.name)
-                                        .font(.footnote.weight(.medium))
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(1)
-                                }
-                                .padding(.leading, 5)
-                                .padding(.trailing, 10)
-                                .frame(height: 34)
-                                .fixedSize()
-                                .glassEffect(.regular.interactive(), in: .capsule)
-                                .contentShape(Capsule())
+                                Label("一键清理会话并重登", systemImage: "exclamationmark.triangle")
                             }
-                            .buttonStyle(.plain)
-                            .menuOrder(.fixed)
-                            .highPriorityGesture(
-                                DragGesture(minimumDistance: 10)
-                                    .updating($dragTranslation) { value, state, _ in
-                                        state = value.translation
-                                    }
-                                    .onEnded { value in
-                                        orbOffsetX = Double(min(max(CGFloat(orbOffsetX) + value.translation.width, -maxLeft), 0))
-                                        orbOffsetY = Double(min(max(CGFloat(orbOffsetY) + value.translation.height, 8), maxBottom))
-                                    }
-                            )
-                            .offset(x: clampedX, y: clampedY)
-                            .transaction { transaction in
-                                if dragTranslation != .zero {
-                                    transaction.animation = nil
-                                }
-                            }
-                            .accessibilityLabel("当前空间：\(space.name)，点按或长按上下滑动选择，拖动换位置")
                         }
-                        .padding(.trailing, 12)
-                        Spacer()
+
+                        if store.spaces.count > 1 {
+                            Section("切换空间") {
+                                ForEach(store.spaces) { item in
+                                    Toggle(isOn: Binding(
+                                        get: { item.id == store.activeSpaceID },
+                                        set: { _ in
+                                            browserState.prepareForSpaceSwitch(homepageURL: item.homepageURL)
+                                            store.switchTo(item)
+                                        }
+                                    )) {
+                                        Label {
+                                            Text(item.name)
+                                        } icon: {
+                                            Image(uiImage: Self.renderAvatarImage(for: item, size: 24))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Divider()
+                        Button {
+                            showCreateSpace = true
+                        } label: {
+                            Label("新建空间", systemImage: "plus")
+                        }
+                        Button {
+                            showSettings = true
+                        } label: {
+                            Label("设置", systemImage: "gearshape")
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            SpaceAvatarView(space: space, size: 22)
+                            Text(space.name)
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                        }
+                        .padding(.leading, 5)
+                        .padding(.trailing, 10)
+                        .frame(height: 34)
+                        .fixedSize()
+                        .glassEffect(.regular.interactive(), in: .capsule)
+                        .contentShape(Capsule())
+                        .background {
+                            GeometryReader { proxy in
+                                Color.clear.preference(key: FloatingOrbSizePreferenceKey.self, value: proxy.size)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .menuOrder(.fixed)
+                    // 同时识别拖动与 Menu 点击，避免高优先级拖动手势吞掉点按。
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 6)
+                            .updating($dragTranslation) { value, state, _ in
+                                state = value.translation
+                            }
+                            .onEnded { value in
+                                let nextX = FloatingOrbLayout.snappedHorizontalOffset(
+                                    CGFloat(orbOffsetX) + value.translation.width,
+                                    containerWidth: geo.size.width,
+                                    orbWidth: orbSize.width
+                                )
+                                let nextY = FloatingOrbLayout.verticalOffset(
+                                    CGFloat(orbOffsetY) + value.translation.height,
+                                    containerHeight: geo.size.height,
+                                    orbHeight: orbSize.height
+                                )
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                                    orbOffsetX = Double(nextX)
+                                    orbOffsetY = Double(nextY)
+                                }
+                            }
+                    )
+                    .position(
+                        x: geo.size.width - 12 - orbSize.width / 2 + clampedX,
+                        y: 8 + orbSize.height / 2 + clampedY
+                    )
+                    .transaction { transaction in
+                        if dragTranslation != .zero { transaction.animation = nil }
+                    }
+                    .accessibilityLabel("当前空间：\(space.name)，点按打开菜单，拖动移动位置")
+                    .onPreferenceChange(FloatingOrbSizePreferenceKey.self) { size in
+                        guard size.width > 0, size.height > 0 else { return }
+                        orbSize = size
+                        orbOffsetX = Double(FloatingOrbLayout.horizontalOffset(
+                            CGFloat(orbOffsetX), containerWidth: geo.size.width, orbWidth: size.width
+                        ))
+                        orbOffsetY = Double(FloatingOrbLayout.verticalOffset(
+                            CGFloat(orbOffsetY), containerHeight: geo.size.height, orbHeight: size.height
+                        ))
                     }
                 }
                 .ignoresSafeArea(.keyboard)
@@ -183,7 +214,6 @@ struct ContentView: View {
             SettingsView()
                 .environmentObject(store)
                 .environmentObject(subscriptionStore)
-                .environmentObject(browserState)
         }
         .sheet(isPresented: $showCreateSpace) {
             CreateSpaceView(existing: nil)
@@ -209,9 +239,12 @@ struct ContentView: View {
     }
 
     private func resolveNode(for space: Space) -> ProxyNode? {
-        guard let subID = UUID(uuidString: space.proxy.subscriptionID ?? ""),
-              let label = space.proxy.nodeLabel else { return nil }
-        return subscriptionStore.node(subscriptionID: subID, label: label)
+        if let subID = UUID(uuidString: space.proxy.subscriptionID ?? ""),
+           let label = space.proxy.nodeLabel,
+           let live = subscriptionStore.node(subscriptionID: subID, label: label) {
+            return live
+        }
+        return space.lastAppliedNode
     }
 
     private func statusSummary(for space: Space, node: ProxyNode?) -> (color: UIColor, title: String) {
