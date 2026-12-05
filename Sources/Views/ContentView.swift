@@ -18,12 +18,14 @@ struct ContentView: View {
     @EnvironmentObject private var store: SpaceStore
     @EnvironmentObject private var subscriptionStore: SubscriptionStore
     @EnvironmentObject private var speedTestStore: SpeedTestStore
+    @EnvironmentObject private var lockController: AppLockController
     @StateObject private var browserState = BrowserState()
 
     @State private var showSettings = false
     @State private var showCreateSpace = false
     @State private var showSecurityCheck = false
     @State private var editingSpace: Space?
+    @State private var dismissedVPNSignature: String?
 
     @AppStorage("kairo.orbX") private var orbOffsetX: Double = 0
     @AppStorage("kairo.orbY") private var orbOffsetY: Double = 56
@@ -63,12 +65,14 @@ struct ContentView: View {
                     let clampedX = FloatingOrbLayout.horizontalOffset(
                         CGFloat(orbOffsetX) + dragTranslation.width,
                         containerWidth: geo.size.width,
-                        orbWidth: orbSize.width
+                        orbWidth: orbSize.width,
+                        inset: 4
                     )
                     let clampedY = FloatingOrbLayout.verticalOffset(
                         CGFloat(orbOffsetY) + dragTranslation.height,
                         containerHeight: geo.size.height,
-                        orbHeight: orbSize.height
+                        orbHeight: orbSize.height,
+                        inset: 4
                     )
                     let currentNode = resolveNode(for: space)
                     let status = statusSummary(for: space, node: currentNode)
@@ -164,9 +168,9 @@ struct ContentView: View {
                     }
                     .buttonStyle(.plain)
                     .menuOrder(.fixed)
-                    // 同时识别拖动与 Menu 点击，避免高优先级拖动手势吞掉点按。
-                    .simultaneousGesture(
-                        DragGesture(minimumDistance: 6)
+                    // 使用固定容器坐标系 + highPriorityGesture，避免 Menu 吞掉长距离拖动或 .position 导致坐标系漂移。
+                    .highPriorityGesture(
+                        DragGesture(minimumDistance: 4, coordinateSpace: .named("orbArea"))
                             .updating($dragTranslation) { value, state, _ in
                                 state = value.translation
                             }
@@ -174,12 +178,14 @@ struct ContentView: View {
                                 let nextX = FloatingOrbLayout.snappedHorizontalOffset(
                                     CGFloat(orbOffsetX) + value.translation.width,
                                     containerWidth: geo.size.width,
-                                    orbWidth: orbSize.width
+                                    orbWidth: orbSize.width,
+                                    inset: 4
                                 )
                                 let nextY = FloatingOrbLayout.verticalOffset(
                                     CGFloat(orbOffsetY) + value.translation.height,
                                     containerHeight: geo.size.height,
-                                    orbHeight: orbSize.height
+                                    orbHeight: orbSize.height,
+                                    inset: 4
                                 )
                                 withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
                                     orbOffsetX = Double(nextX)
@@ -188,8 +194,8 @@ struct ContentView: View {
                             }
                     )
                     .position(
-                        x: geo.size.width - 12 - orbSize.width / 2 + clampedX,
-                        y: 8 + orbSize.height / 2 + clampedY
+                        x: geo.size.width - 4 - orbSize.width / 2 + clampedX,
+                        y: 4 + orbSize.height / 2 + clampedY
                     )
                     .transaction { transaction in
                         if dragTranslation != .zero { transaction.animation = nil }
@@ -199,14 +205,52 @@ struct ContentView: View {
                         guard size.width > 0, size.height > 0 else { return }
                         orbSize = size
                         orbOffsetX = Double(FloatingOrbLayout.horizontalOffset(
-                            CGFloat(orbOffsetX), containerWidth: geo.size.width, orbWidth: size.width
+                            CGFloat(orbOffsetX), containerWidth: geo.size.width, orbWidth: size.width, inset: 4
                         ))
                         orbOffsetY = Double(FloatingOrbLayout.verticalOffset(
-                            CGFloat(orbOffsetY), containerHeight: geo.size.height, orbHeight: size.height
+                            CGFloat(orbOffsetY), containerHeight: geo.size.height, orbHeight: size.height, inset: 4
                         ))
                     }
                 }
+                .coordinateSpace(name: "orbArea")
+                .ignoresSafeArea(.container, edges: .bottom)
                 .ignoresSafeArea(.keyboard)
+            }
+
+            if store.externalVPNReport.state == .suspected {
+                let sig = store.externalVPNReport.interfaces.joined(separator: ",") + "|" + store.externalVPNReport.evidence.joined(separator: ",")
+                if dismissedVPNSignature != sig {
+                    VStack {
+                        HStack(alignment: .top, spacing: 10) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("外部 VPN / 全局代理提示")
+                                    .font(.caption.weight(.semibold))
+                                Text(store.externalVPNReport.summary + "（注：iCloud 专用代理或系统切换残留也可能触发 utun）")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(3)
+                                HStack(spacing: 12) {
+                                    Button("查看体检") { showSecurityCheck = true }
+                                        .font(.caption2.weight(.semibold))
+                                    Button("重测") { _ = store.refreshExternalVPNCheck() }
+                                        .font(.caption2)
+                                    Button("知道了") { dismissedVPNSignature = sig }
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(.top, 2)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(12)
+                        .liquidGlassBar()
+                        .padding(.horizontal, 12)
+                        .padding(.top, 52)
+                        Spacer()
+                    }
+                }
             }
         }
         .environmentObject(browserState)
@@ -214,6 +258,7 @@ struct ContentView: View {
             SettingsView()
                 .environmentObject(store)
                 .environmentObject(subscriptionStore)
+                .environmentObject(lockController)
         }
         .sheet(isPresented: $showCreateSpace) {
             CreateSpaceView(existing: nil)
@@ -234,6 +279,7 @@ struct ContentView: View {
                 .environmentObject(subscriptionStore)
                 .environmentObject(speedTestStore)
                 .environmentObject(browserState)
+                .environmentObject(lockController)
             }
         }
     }
