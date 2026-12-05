@@ -221,14 +221,17 @@ final class SentinelCenter: ObservableObject {
                     webKitBindingLabel = "检测到配置不匹配"
                     webKitDetail = detail
                 }
+            } else if isActive {
+                webKitStatus = .error
+                webKitBindingLabel = "检测到配置不匹配（绑定为空）"
+                webKitDetail = "当前活动空间的 WebKit 数据仓库代理绑定为空"
             } else {
-                let isInitialized = isActive || space.lastUsedAt != nil || space.pinnedExitIP != nil || space.lastAppliedNode != nil
-                if isInitialized {
-                    webKitStatus = .error
-                    webKitBindingLabel = "检测到配置不匹配（绑定为空）"
-                    webKitDetail = "已初始化空间的 WebKit 数据仓库代理绑定为空"
+                let hasPriorUse = space.lastUsedAt != nil || space.pinnedExitIP != nil || space.lastAppliedNode != nil
+                webKitStatus = .unknown
+                if hasPriorUse {
+                    webKitBindingLabel = "未在当前会话激活"
+                    webKitDetail = "非活动空间在当前会话尚未加载或绑定，切换激活后将自动重新绑定代理"
                 } else {
-                    webKitStatus = .unknown
                     webKitBindingLabel = "未初始化（冷空间）"
                     webKitDetail = "尚未打开过该空间，WebKit 数据仓库尚未初始化绑定"
                 }
@@ -600,7 +603,16 @@ final class SentinelCenter: ObservableObject {
         }
 
         entries.sort { $0.timestamp > $1.timestamp }
-        return Array(entries.prefix(20))
+        var deduped: [SecurityEventEntry] = []
+        var seenKeys = Set<String>()
+        for entry in entries {
+            let key = "\(entry.spaceID?.uuidString ?? "global")|\(entry.severity.rawValue)|\(entry.category)|\(entry.summary)"
+            if seenKeys.insert(key).inserted {
+                deduped.append(entry)
+                if deduped.count >= 20 { break }
+            }
+        }
+        return deduped
     }
 
     func exportSanitizedReport(snapshot: GlobalSecuritySnapshot) -> String {
