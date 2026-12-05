@@ -19,12 +19,6 @@ struct SpacesView: View {
                             Text(space.name).font(.body)
                             Text(space.proxy.nodeLabel ?? "未联网")
                                 .font(.caption).foregroundStyle(.secondary)
-                            // 没设置好的空间（新建、换了 AI）：还没走完
-                            // “校验 → 登录 → 保存”，点进去继续设置。
-                            if !space.setupConfirmed {
-                                Text("未完成设置")
-                                    .font(.caption).foregroundStyle(.orange)
-                            }
                         }
                         Spacer()
                         if space.id == store.activeSpaceID {
