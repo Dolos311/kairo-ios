@@ -242,23 +242,27 @@ struct MuseSpacesApp: App {
 
     @AppStorage("faceIDLock") private var faceIDLock = false
     @Environment(\.scenePhase) private var scenePhase
+    @State private var hasUnlockedOnce: Bool
 
     init() {
         let locked = UserDefaults.standard.bool(forKey: "faceIDLock")
         _lockController = StateObject(wrappedValue: AppLockController(faceIDLockEnabled: locked))
+        _hasUnlockedOnce = State(initialValue: !locked)
     }
 
     var body: some Scene {
         WindowGroup {
             ZStack {
-                ContentView()
-                    .environmentObject(store)
-                    .environmentObject(subscriptionStore)
-                    .environmentObject(speedTestStore)
-                    .environmentObject(lockController)
-                    .allowsHitTesting(!faceIDLock || lockController.isUnlocked)
-                    .accessibilityHidden(faceIDLock && !lockController.isUnlocked)
-                    .task { await subscriptionStore.refreshAllIfNeeded() }
+                if hasUnlockedOnce || !faceIDLock || lockController.isUnlocked {
+                    ContentView()
+                        .environmentObject(store)
+                        .environmentObject(subscriptionStore)
+                        .environmentObject(speedTestStore)
+                        .environmentObject(lockController)
+                        .allowsHitTesting(!faceIDLock || lockController.isUnlocked)
+                        .accessibilityHidden(faceIDLock && !lockController.isUnlocked)
+                        .task { await subscriptionStore.refreshAllIfNeeded() }
+                }
 
                 if faceIDLock && !lockController.isUnlocked {
                     LockOverlayView(
@@ -278,7 +282,11 @@ struct MuseSpacesApp: App {
                     Task { await lockController.authenticate(faceIDLockEnabled: faceIDLock) }
                 }
             }
+            .onChange(of: lockController.isUnlocked) { _, unlocked in
+                if unlocked { hasUnlockedOnce = true }
+            }
             .onChange(of: faceIDLock) { _, newValue in
+                if !newValue { hasUnlockedOnce = true }
                 lockController.syncLockPreference(newValue)
             }
             .onChange(of: scenePhase) { _, newPhase in
