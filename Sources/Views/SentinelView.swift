@@ -1,11 +1,13 @@
 import SwiftUI
 import WebKit
+import UniformTypeIdentifiers
 
 /// Kairo Sentinel 本地安全中心主界面（由 Settings -> 安全中心 进入，纯本地实时检测）。
 struct SentinelView: View {
     @EnvironmentObject private var store: SpaceStore
     @EnvironmentObject private var subscriptionStore: SubscriptionStore
     @EnvironmentObject private var lockController: AppLockController
+    @EnvironmentObject private var browserState: BrowserState
     @StateObject private var sentinel = SentinelCenter.shared
 
     @AppStorage("faceIDLock") private var faceIDLock = false
@@ -13,6 +15,11 @@ struct SentinelView: View {
     @State private var blockerEnabled = ContentBlocker.isEnabled
     @State private var statusBanner: String?
     @State private var reportCopiedBanner: String?
+    @State private var expandInfra = false
+    @State private var expandSpaces = true
+    @State private var expandEvents = false
+    @State private var expandProtection = false
+    @State private var expandBoundary = false
 
     var body: some View {
         List {
@@ -34,20 +41,56 @@ struct SentinelView: View {
                         }
                     }
 
-                    Button {
-                        Task {
-                            await sentinel.runLocalAudit(store: store, subscriptionStore: subscriptionStore)
-                        }
-                    } label: {
-                        Label("立即重新检测", systemImage: "arrow.clockwise")
+                    if snapshot.overallStatus == .unknown {
+                        Text("核心、本地端口与存储均正常；由于 iOS 公开 API 不支持回读 WebKit 底层代理目标，状态显示「无法检测」属正常限制，不代表代理失效。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
-                    .disabled(sentinel.isAuditing)
 
-                    Button {
-                        UIPasteboard.general.string = sentinel.exportSanitizedReport(snapshot: snapshot)
-                        reportCopiedBanner = "已复制纯本地安全报告（已脱敏，不含订阅密钥与对话内容）"
-                    } label: {
-                        Label("复制本地安全报告", systemImage: "doc.on.doc")
+                    HStack(spacing: 12) {
+                        Button {
+                            Task {
+                                await sentinel.runLocalAudit(store: store, subscriptionStore: subscriptionStore)
+                            }
+                        } label: {
+                            Label("重新检测", systemImage: "arrow.clockwise")
+                                .font(.subheadline.weight(.medium))
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(sentinel.isAuditing)
+
+                        Menu {
+                            Button {
+                                let report = sentinel.exportSanitizedReport(snapshot: snapshot)
+                                UIPasteboard.general.setItems(
+                                    [[UTType.utf8PlainText.identifier: report]],
+                                    options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)]
+                                )
+                                reportCopiedBanner = "已复制纯本地安全报告（仅限本机剪贴板，2 分钟后自动清除）"
+                            } label: {
+                                Label("复制本地安全报告", systemImage: "doc.on.doc")
+                            }
+
+                            Button {
+                                let log = RuntimeAuditLog.shared.exportReport(
+                                    store: store,
+                                    subscriptionStore: subscriptionStore,
+                                    lockController: lockController,
+                                    browserState: browserState
+                                )
+                                UIPasteboard.general.setItems(
+                                    [[UTType.utf8PlainText.identifier: log]],
+                                    options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)]
+                                )
+                                reportCopiedBanner = "已复制启动与运行参数自检日志（仅限本机剪贴板，2 分钟后自动清除）"
+                            } label: {
+                                Label("复制启动与运行参数日志", systemImage: "list.bullet.rectangle")
+                            }
+                        } label: {
+                            Label("导出报告", systemImage: "square.and.arrow.up")
+                                .font(.subheadline.weight(.medium))
+                        }
+                        .buttonStyle(.bordered)
                     }
                 } else {
                     HStack {
@@ -65,166 +108,196 @@ struct SentinelView: View {
                 }
             }
 
-            // 2. 基础设施实时检测
+            // 2. 分组折叠的实时检测详情
             if let snapshot = sentinel.latestSnapshot {
-                Section("基础设施检测") {
-                    ForEach([snapshot.storageCheck, snapshot.coreCheck, snapshot.externalVPNCheck]) { item in
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Text(item.title).font(.subheadline.weight(.medium))
-                                Spacer()
-                                statusTag(item.status)
-                            }
-                            Text(item.detail)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.vertical, 2)
-                    }
-                }
-
-                // 3. 所有 Space 实时健康状态（点击进入单个 Space 详细诊断）
-                Section("Space 实时健康（\(snapshot.spaceSummaries.count)）") {
-                    if snapshot.spaceSummaries.isEmpty {
-                        Text("暂无 Space")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(snapshot.spaceSummaries) { summary in
-                            NavigationLink {
-                                SentinelSpaceDetailView(summary: summary)
-                            } label: {
-                                HStack(spacing: 10) {
-                                    Text(summary.emoji)
-                                        .font(.title3)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        HStack(spacing: 6) {
-                                            Text(summary.name)
-                                                .font(.subheadline.weight(.medium))
-                                            if summary.isActive {
-                                                Text("当前")
-                                                    .font(.caption2)
-                                                    .padding(.horizontal, 5)
-                                                    .padding(.vertical, 1)
-                                                    .background(Color.accentColor.opacity(0.15))
-                                                    .clipShape(Capsule())
-                                            }
-                                        }
-                                        Text("\(summary.aiLabel) · \(summary.proxyKindLabel) · \(summary.coherenceDetail)")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                    }
-                                    Spacer()
-                                    statusTag(summary.overallStatus)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 4. 本地异常与告警事件记录
-                Section("本地异常事件（\(snapshot.recentEvents.count)）") {
-                    if snapshot.recentEvents.isEmpty {
-                        Text("近期未记录异常或告警事件")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(snapshot.recentEvents.prefix(12)) { event in
-                            VStack(alignment: .leading, spacing: 3) {
+                Section("实时安全检测") {
+                    DisclosureGroup(isExpanded: $expandInfra) {
+                        ForEach([snapshot.storageCheck, snapshot.coreCheck, snapshot.externalVPNCheck]) { item in
+                            VStack(alignment: .leading, spacing: 4) {
                                 HStack {
-                                    Text("\(event.spaceName) · \(event.category)")
-                                        .font(.caption.weight(.semibold))
+                                    Text(item.title).font(.subheadline.weight(.medium))
                                     Spacer()
-                                    statusTag(event.severity)
+                                    statusTag(item.status)
                                 }
-                                Text(event.summary)
+                                Text(item.detail)
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
-                                Text(event.timestamp.formatted(date: .abbreviated, time: .standard))
-                                    .font(.caption2)
-                                    .foregroundStyle(.tertiary)
                             }
                             .padding(.vertical, 2)
                         }
+                    } label: {
+                        HStack {
+                            Text("基础设施检测（3 项）")
+                                .font(.subheadline.weight(.medium))
+                            Spacer()
+                            let infraWorst = worstStatus([snapshot.storageCheck.status, snapshot.coreCheck.status, snapshot.externalVPNCheck.status])
+                            statusTag(infraWorst)
+                        }
                     }
-                }
-            }
 
-            // 5. 保留原有访问保护、传输与备份设置
-            Section("应用访问保护") {
-                Toggle("面容 ID / 设备密码锁定", isOn: Binding(
-                    get: { faceIDLock },
-                    set: { enabled in
-                        if enabled {
-                            let cap = lockController.capabilityStatus()
-                            guard cap.biometryAvailable || cap.devicePasscodeAvailable else {
-                                faceIDLock = false
-                                statusBanner = "当前设备未启用面容 ID 或设备密码，无法开启应用锁。"
-                                return
-                            }
-                            faceIDLock = true
-                            lockController.syncLockPreference(true)
-                            Task {
-                                let res = await lockController.verifyIdentityNow(reason: "验证身份以开启 Kairo 应用锁")
-                                if !res.success {
-                                    faceIDLock = false
-                                    lockController.syncLockPreference(false)
-                                    statusBanner = res.message ?? "身份验证未通过，未开启应用锁。"
-                                } else {
-                                    statusBanner = "已开启应用锁（\(cap.detail)）"
+                    DisclosureGroup(isExpanded: $expandSpaces) {
+                        if snapshot.spaceSummaries.isEmpty {
+                            Text("暂无 Space")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(snapshot.spaceSummaries) { summary in
+                                NavigationLink {
+                                    SentinelSpaceDetailView(summary: summary)
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Text(summary.emoji)
+                                            .font(.title3)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            HStack(spacing: 6) {
+                                                Text(summary.name)
+                                                    .font(.subheadline.weight(.medium))
+                                                if summary.isActive {
+                                                    Text("当前")
+                                                        .font(.caption2)
+                                                        .padding(.horizontal, 5)
+                                                        .padding(.vertical, 1)
+                                                        .background(Color.accentColor.opacity(0.15))
+                                                        .clipShape(Capsule())
+                                                }
+                                            }
+                                            Text("\(summary.aiLabel) · \(summary.proxyKindLabel) · \(summary.coherenceDetail)")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                        Spacer()
+                                        statusTag(summary.overallStatus)
+                                    }
                                 }
                             }
-                        } else {
-                            faceIDLock = false
-                            lockController.syncLockPreference(false)
-                            statusBanner = "已关闭应用锁"
                         }
+                    } label: {
+                        Text("Space 实时健康（\(snapshot.spaceSummaries.count)）")
+                            .font(.subheadline.weight(.medium))
                     }
-                ))
-                Text("开启后采用 Fail-Closed 策略：后台切回自动重新锁定；若设备生物识别不可用或验证失败/取消，均保持锁定并支持设备密码回退，绝不自动放行。")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
 
-            Section("传输与防追踪") {
-                Toggle("强制防 HTTP 降级与子资源升级", isOn: $httpsOnly)
-                Text("覆盖主框架 http:// 跳转、fetch / XHR / WebSocket / sendBeacon 与动态 DOM 子资源升级（排除 localhost / 127.0.0.1）；WebKit 预解析器在脚本执行前发起的极早期标签请求受系统公开 API 限制无法拦截。")
-                    .font(.caption).foregroundStyle(.secondary)
-                Toggle("启用轻量追踪器拦截（默认关闭）", isOn: $blockerEnabled)
-                    .onChange(of: blockerEnabled) { _, newValue in
-                        ContentBlocker.isEnabled = newValue
-                        Task {
-                            await ContentBlocker.prepare()
-                            statusBanner = newValue
-                                ? "内容拦截已开启（\(ContentBlocker.activeRuleCount) 条规则，已自动排除 AI/登录域）"
-                                : "内容拦截已关闭"
+                    DisclosureGroup(isExpanded: $expandEvents) {
+                        if snapshot.recentEvents.isEmpty {
+                            Text("近期未记录异常或告警事件")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(snapshot.recentEvents.prefix(12)) { event in
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack {
+                                        Text("\(event.spaceName) · \(event.category)")
+                                            .font(.caption.weight(.semibold))
+                                        Spacer()
+                                        statusTag(event.severity)
+                                    }
+                                    Text(event.summary)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    Text(event.timestamp.formatted(date: .abbreviated, time: .standard))
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .padding(.vertical, 2)
+                            }
+                        }
+                    } label: {
+                        HStack {
+                            Text("近期事件记录（\(snapshot.recentEvents.count)）")
+                                .font(.subheadline.weight(.medium))
+                            Spacer()
+                            if snapshot.recentEvents.isEmpty {
+                                Text("无异常")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
-                if let statusBanner {
-                    Text(statusBanner)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                 }
             }
 
-            Section("诊断与配置备份") {
+            // 3. 折叠的安全防护策略
+            Section("防护策略与工具") {
+                DisclosureGroup("访问保护与防追踪设置", isExpanded: $expandProtection) {
+                    Toggle("面容 ID / 设备密码锁定", isOn: Binding(
+                        get: { faceIDLock },
+                        set: { enabled in
+                            if enabled {
+                                let cap = lockController.capabilityStatus()
+                                guard cap.biometryAvailable || cap.devicePasscodeAvailable else {
+                                    faceIDLock = false
+                                    statusBanner = "当前设备未启用面容 ID 或设备密码，无法开启应用锁。"
+                                    return
+                                }
+                                faceIDLock = true
+                                lockController.syncLockPreference(true)
+                                Task {
+                                    let res = await lockController.verifyIdentityNow(reason: "验证身份以开启 Kairo 应用锁")
+                                    if !res.success {
+                                        faceIDLock = false
+                                        lockController.syncLockPreference(false)
+                                        statusBanner = res.message ?? "身份验证未通过，未开启应用锁。"
+                                    } else {
+                                        statusBanner = "已开启应用锁（\(cap.detail)）"
+                                    }
+                                }
+                            } else {
+                                faceIDLock = false
+                                lockController.syncLockPreference(false)
+                                statusBanner = "已关闭应用锁"
+                            }
+                        }
+                    ))
+                    Toggle("强制防 HTTP 降级与子资源升级", isOn: $httpsOnly)
+                    Toggle("启用轻量追踪器拦截（默认关闭）", isOn: $blockerEnabled)
+                        .onChange(of: blockerEnabled) { _, newValue in
+                            ContentBlocker.isEnabled = newValue
+                            Task {
+                                await ContentBlocker.prepare()
+                                statusBanner = newValue
+                                    ? "内容拦截已开启（\(ContentBlocker.activeRuleCount) 条规则，已自动排除 AI/登录域）"
+                                    : "内容拦截已关闭"
+                            }
+                        }
+                    if let statusBanner {
+                        Text(statusBanner)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
                 NavigationLink {
                     DiagnosticsBackupView()
                 } label: {
                     Label("诊断日志与空间配置备份", systemImage: "stethoscope")
                 }
-            }
 
-            Section("隔离边界说明") {
-                Text("Sentinel 全部检测均在本地执行：无代理或 IP 校验不通过时默认强制断网（绝不直连）；代理节点默认严格校验证书；无法检测的项目明确标注为「无法检测」。")
-                    .font(.footnote).foregroundStyle(.secondary)
+                DisclosureGroup("隔离与检测边界说明", isExpanded: $expandBoundary) {
+                    Text("Sentinel 全部检测均在本地执行：无代理或 IP 校验不通过时默认强制断网（绝不直连）；代理节点默认严格校验证书；无法检测的项目明确标注为「无法检测」。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Text("应用锁采用 Fail-Closed 策略：后台切回自动重新锁定。HTTPS 升级覆盖主框架与 fetch/XHR/WebSocket/sendBeacon 子资源。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
         }
         .navigationTitle("安全中心（Sentinel）")
         .navigationBarTitleDisplayMode(.inline)
         .task {
             await sentinel.runLocalAudit(store: store, subscriptionStore: subscriptionStore)
+            if let snap = sentinel.latestSnapshot {
+                let infraWorst = worstStatus([snap.storageCheck.status, snap.coreCheck.status, snap.externalVPNCheck.status])
+                if infraWorst == .error || infraWorst == .warning {
+                    expandInfra = true
+                }
+            }
         }
+    }
+
+    private func worstStatus(_ statuses: [SentinelCenter.CheckStatus]) -> SentinelCenter.CheckStatus {
+        if statuses.contains(.error) { return .error }
+        if statuses.contains(.warning) { return .warning }
+        if statuses.contains(.unknown) { return .unknown }
+        return .healthy
     }
 
     @ViewBuilder
