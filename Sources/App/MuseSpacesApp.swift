@@ -205,9 +205,11 @@ final class AppLockController: ObservableObject {
             return
         }
 
+        CrashTrace.log("AppLock.authenticate start")
         isAuthenticating = true
         let result = await evaluator.evaluateDeviceOwnerAuth(reason: "使用面容 ID 解锁 Kairo")
         isAuthenticating = false
+        CrashTrace.log("AppLock.authenticate done success=\(result.success) code=\(result.errorCode.map(String.init) ?? "nil")")
 
         if result.success {
             isUnlocked = true
@@ -254,6 +256,8 @@ struct MuseSpacesApp: App {
                     .environmentObject(subscriptionStore)
                     .environmentObject(speedTestStore)
                     .environmentObject(lockController)
+                    .allowsHitTesting(!faceIDLock || lockController.isUnlocked)
+                    .accessibilityHidden(faceIDLock && !lockController.isUnlocked)
                     .task { await subscriptionStore.refreshAllIfNeeded() }
 
                 if faceIDLock && !lockController.isUnlocked {
