@@ -258,17 +258,21 @@ struct ContentView: View {
             SettingsView()
                 .environmentObject(store)
                 .environmentObject(subscriptionStore)
+                .environmentObject(speedTestStore)
+                .environmentObject(browserState)
                 .environmentObject(lockController)
         }
         .sheet(isPresented: $showCreateSpace) {
             CreateSpaceView(existing: nil)
                 .environmentObject(store)
                 .environmentObject(subscriptionStore)
+                .environmentObject(speedTestStore)
         }
         .sheet(item: $editingSpace) { space in
             CreateSpaceView(existing: space)
                 .environmentObject(store)
                 .environmentObject(subscriptionStore)
+                .environmentObject(speedTestStore)
         }
         .sheet(isPresented: $showSecurityCheck) {
             if let space = store.activeSpace {
