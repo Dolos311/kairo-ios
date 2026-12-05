@@ -5,6 +5,32 @@ import LocalAuthentication
 
 @MainActor
 final class KairoTests: XCTestCase {
+    func testFloatingOrbCanReachBothHorizontalEdgesWithoutClipping() {
+        let width: CGFloat = 390
+        let orbWidth: CGFloat = 132
+        let left = FloatingOrbLayout.horizontalOffset(-10_000, containerWidth: width, orbWidth: orbWidth)
+        let right = FloatingOrbLayout.horizontalOffset(10_000, containerWidth: width, orbWidth: orbWidth)
+        XCTAssertEqual(left, -(width - orbWidth - 24), accuracy: 0.001)
+        XCTAssertEqual(right, 0, accuracy: 0.001)
+        XCTAssertEqual(width - 12 - orbWidth / 2 + left, 12 + orbWidth / 2, accuracy: 0.001)
+        XCTAssertEqual(width - 12 - orbWidth / 2 + right, width - 12 - orbWidth / 2, accuracy: 0.001)
+        XCTAssertEqual(FloatingOrbLayout.snappedHorizontalOffset(left, containerWidth: width, orbWidth: orbWidth), left, accuracy: 0.001)
+        XCTAssertEqual(FloatingOrbLayout.snappedHorizontalOffset(right, containerWidth: width, orbWidth: orbWidth), right, accuracy: 0.001)
+    }
+
+    func testFloatingOrbVerticalOffsetRemainsInsideContainer() {
+        let height: CGFloat = 844
+        let orbHeight: CGFloat = 34
+        XCTAssertEqual(FloatingOrbLayout.verticalOffset(-100, containerHeight: height, orbHeight: orbHeight), 0)
+        XCTAssertEqual(FloatingOrbLayout.verticalOffset(10_000, containerHeight: height, orbHeight: orbHeight), height - orbHeight - 16)
+    }
+
+    func testSubscriptionPayloadLimitIsEnforcedAtTheBoundary() {
+        XCTAssertNoThrow(try ProxyManager.validateSubscriptionPayloadSize(1))
+        XCTAssertNoThrow(try ProxyManager.validateSubscriptionPayloadSize(ProxyManager.maximumSubscriptionBytes))
+        XCTAssertThrowsError(try ProxyManager.validateSubscriptionPayloadSize(ProxyManager.maximumSubscriptionBytes + 1))
+        XCTAssertThrowsError(try ProxyManager.validateSubscriptionPayloadSize(0))
+    }
     func testSpaceEncodingAndBackwardCompatibility() throws {
         let fp = FingerprintProfile.defaultEnglish()
         let space = Space(
@@ -554,7 +580,7 @@ final class KairoTests: XCTestCase {
 
         let key = Data((0..<32).map { UInt8($0) })
         let validProvider = MockKeychainProvider(status: errSecSuccess, key: key)
-        let plain = Data("[{"name":"ok"}]".utf8)
+        let plain = Data(#"[{"name":"ok"}]"#.utf8)
         try SecureFileStore.write(plain, to: fileURL, keyProvider: validProvider)
         let originalCiphertext = try Data(contentsOf: fileURL)
 
@@ -618,6 +644,235 @@ final class KairoTests: XCTestCase {
         XCTAssertEqual(rec?.webSocketMetrics?.connectionDurationMs, 12400)
         XCTAssertEqual(rec?.webSocketMetrics?.closeCode, 1000)
     }
+    // MARK: - v0.7.5 核心修复与安全加固测试
+
+    func testFaceIDCapabilityAndVerifyIdentityNowFailClosed() async {
+        let cancelEval = MockAuthEvaluator(
+            available: true,
+            availabilityError: nil,
+            success: false,
+            errorCode: LAError.userCancel.rawValue,
+            errorMessage: "User canceled",
+            biometryAvailable: true,
+            biometryKind: .faceID
+        )
+        let ctrl = AppLockController(faceIDLockEnabled: true, evaluator: cancelEval)
+        XCTAssertTrue(ctrl.capabilityStatus().biometryAvailable)
+        XCTAssertEqual(ctrl.capabilityStatus().biometryKind, .faceID)
+
+        await ctrl.authenticate(faceIDLockEnabled: true)
+        XCTAssertFalse(ctrl.isUnlocked)
+        XCTAssertEqual(ctrl.failedAttempts, 1)
+
+        let verifyRes = await ctrl.verifyIdentityNow()
+        XCTAssertFalse(verifyRes.success)
+
+        let lockoutEval = MockAuthEvaluator(
+            available: true,
+            availabilityError: nil,
+            success: false,
+            errorCode: LAError.biometryLockout.rawValue,
+            errorMessage: "Biometry is locked out",
+            biometryAvailable: false,
+            biometryKind: .faceID
+        )
+        let lockoutCtrl = AppLockController(faceIDLockEnabled: true, evaluator: lockoutEval)
+        await lockoutCtrl.authenticate(faceIDLockEnabled: true)
+        XCTAssertFalse(lockoutCtrl.isUnlocked)
+        XCTAssertTrue(lockoutCtrl.lockErrorMessage?.contains("设备密码") == true)
+    }
+
+    func testExternalVPNDetectionDistinguishesThreeStates() {
+        let cleanSnap = ProxyManager.SystemNetworkSnapshot(
+            scopedProxyInterfaces: [],
+            runningTunnelInterfaces: [],
+            httpProxyEnabled: false,
+            httpsProxyEnabled: false,
+            socksProxyEnabled: false,
+            pacEnabled: false,
+            scopedDictAvailable: true,
+            ifaddrsAvailable: true
+        )
+        let cleanReport = ProxyManager.evaluateExternalVPN(snapshot: cleanSnap)
+        XCTAssertEqual(cleanReport.state, .notDetected)
+        XCTAssertTrue(cleanReport.summary.contains("不代表绝对安全"))
+
+        let suspectedSnap = ProxyManager.SystemNetworkSnapshot(
+            scopedProxyInterfaces: ["utun4"],
+            runningTunnelInterfaces: ["utun4"],
+            httpProxyEnabled: false,
+            httpsProxyEnabled: false,
+            socksProxyEnabled: false,
+            pacEnabled: false,
+            scopedDictAvailable: true,
+            ifaddrsAvailable: true
+        )
+        let suspectedReport = ProxyManager.evaluateExternalVPN(snapshot: suspectedSnap)
+        XCTAssertEqual(suspectedReport.state, .suspected)
+        XCTAssertEqual(suspectedReport.interfaces, ["utun4"])
+        XCTAssertTrue(suspectedReport.limitations.contains(where: { $0.contains("iCloud") }))
+
+        let unknownSnap = ProxyManager.SystemNetworkSnapshot(
+            scopedProxyInterfaces: [],
+            runningTunnelInterfaces: [],
+            httpProxyEnabled: false,
+            httpsProxyEnabled: false,
+            socksProxyEnabled: false,
+            pacEnabled: false,
+            scopedDictAvailable: false,
+            ifaddrsAvailable: false
+        )
+        let unknownReport = ProxyManager.evaluateExternalVPN(snapshot: unknownSnap)
+        XCTAssertEqual(unknownReport.state, .unknown)
+    }
+
+    func testRecoverProxyWhenAlreadyEnabledStillVerifiesAndFailsClosed() async throws {
+        let store = SpaceStore(
+            fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("v075_recover_\(UUID().uuidString).json"),
+            writeHandler: { _, _ in },
+            readHandler: { _ in nil }
+        )
+        let subStore = SubscriptionStore()
+        let deadNode = ProxyNode(
+            id: UUID(), label: "Dead-HTTP", kind: .http, proto: "http",
+            host: "127.0.0.1", port: 59996, tls: false, country: "US", needsCore: false
+        )
+        let cfg = SpaceStore.proxyConfig(for: deadNode, subscriptionID: UUID(), spaceIndex: 0)
+        store.createSpace(
+            name: "BrokenEnabled", emoji: "🛠️",
+            fingerprint: .defaultEnglish(), proxy: cfg, ai: .muse
+        )
+        let space = try XCTUnwrap(store.spaces.last)
+        XCTAssertTrue(space.proxyEnabled)
+
+        let ds = WKWebsiteDataStore(forIdentifier: space.dataStoreID)
+        defer {
+            ds.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
+        }
+
+        let result = await store.recoverProxy(for: space.id, subscriptionStore: subStore)
+        XCTAssertFalse(result.succeeded)
+        XCTAssertTrue(ds.proxyConfigurations.isEmpty, "Failed recovery must never leave direct or stale proxy binding")
+    }
+
+    func testRecoverProxyDeduplicatesConcurrentCallsAndIsolatesOtherSpaces() async throws {
+        let store = SpaceStore(
+            fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("v075_iso_\(UUID().uuidString).json"),
+            writeHandler: { _, _ in },
+            readHandler: { _ in nil }
+        )
+        let subStore = SubscriptionStore()
+        let deadNode = ProxyNode(
+            id: UUID(), label: "Dead-S1", kind: .http, proto: "http",
+            host: "127.0.0.1", port: 59995, tls: false, country: "US", needsCore: false
+        )
+        let validOtherNode = ProxyNode(
+            id: UUID(), label: "Valid-S2", kind: .http, proto: "http",
+            host: "127.0.0.1", port: 18080, tls: false, country: "US", needsCore: false
+        )
+        store.createSpace(
+            name: "S1", emoji: "1️⃣", fingerprint: .defaultEnglish(),
+            proxy: SpaceStore.proxyConfig(for: deadNode, subscriptionID: UUID(), spaceIndex: 0), ai: .muse
+        )
+        store.createSpace(
+            name: "S2", emoji: "2️⃣", fingerprint: .defaultEnglish(),
+            proxy: SpaceStore.proxyConfig(for: validOtherNode, subscriptionID: UUID(), spaceIndex: 1), ai: .chatgpt
+        )
+        let s1 = store.spaces[0]
+        let s2 = store.spaces[1]
+
+        let ds1 = WKWebsiteDataStore(forIdentifier: s1.dataStoreID)
+        let ds2 = WKWebsiteDataStore(forIdentifier: s2.dataStoreID)
+        defer {
+            ds1.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
+            ds2.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
+        }
+        let s2Cookie = try XCTUnwrap(HTTPCookie(properties: [
+            .domain: "chatgpt.com", .path: "/", .name: "s2_session", .value: "intact_token", .secure: "TRUE"
+        ]))
+        await ds2.httpCookieStore.setCookie(s2Cookie)
+        ds2.proxyConfigurations = try ProxyManager.proxyConfigurations(for: s2.proxy)
+
+        async let r1 = store.recoverProxy(for: s1.id, subscriptionStore: subStore)
+        async let r2 = store.recoverProxy(for: s1.id, subscriptionStore: subStore)
+        let (res1, res2) = await (r1, r2)
+        XCTAssertEqual(res1.spaceID, s1.id)
+        XCTAssertEqual(res2.spaceID, s1.id)
+        XCTAssertEqual(res1.succeeded, res2.succeeded)
+        XCTAssertFalse(res1.succeeded)
+
+        // S2 的数据仓库、Cookie 与代理绑定必须完全不受 S1 恢复影响
+        XCTAssertFalse(ds2.proxyConfigurations.isEmpty)
+        let s2Cookies = await ds2.httpCookieStore.allCookies()
+        XCTAssertTrue(s2Cookies.contains(where: { $0.name == "s2_session" && $0.value == "intact_token" }))
+    }
+
+    func testLayeredHealthReportForOfflineSpace() async throws {
+        let space = Space(name: "OfflineSpace", emoji: "🚫", fingerprint: .defaultEnglish(), proxy: .none, ai: .muse)
+        let ds = WKWebsiteDataStore(forIdentifier: space.dataStoreID)
+        defer {
+            ds.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
+        }
+        let report = await ProxyManager.diagnoseLayeredHealth(
+            for: space,
+            dataStore: ds,
+            coreAlive: false,
+            coreError: nil,
+            networkChanged: false
+        )
+        XCTAssertEqual(report.coreRunning.status, .warning)
+        XCTAssertEqual(report.nodeReachable.status, .warning)
+        XCTAssertEqual(report.webKitBound.status, .warning)
+        XCTAssertEqual(report.networkChanged.status, .healthy)
+    }
+    func testAppLockControllerDeduplicatesUnavailableColdStartAttempts() async {
+        let eval = MockAuthEvaluator(
+            available: false,
+            availabilityError: "未设置面容 ID 或设备密码",
+            success: false,
+            errorCode: nil,
+            errorMessage: nil,
+            biometryAvailable: false,
+            biometryKind: .none
+        )
+        let ctrl = AppLockController(faceIDLockEnabled: true, evaluator: eval)
+        await ctrl.authenticate(faceIDLockEnabled: true)
+        await ctrl.authenticate(faceIDLockEnabled: true)
+        XCTAssertFalse(ctrl.isUnlocked)
+        XCTAssertEqual(ctrl.failedAttempts, 1)
+    }
+
+    func testWebViewFactoryClearsProxyWhenProxyDisabled() throws {
+        let node = ProxyNode(
+            id: UUID(), label: "DisabledNode", kind: .http, proto: "http",
+            host: "127.0.0.1", port: 18080, tls: false, country: "US", needsCore: false
+        )
+        var space = Space(
+            name: "DisabledProxySpace", emoji: "🛡️",
+            fingerprint: .defaultEnglish(),
+            proxy: SpaceStore.proxyConfig(for: node, subscriptionID: UUID(), spaceIndex: 0),
+            ai: .muse
+        )
+        space.proxyEnabled = false
+        let ds = WKWebsiteDataStore(forIdentifier: space.dataStoreID)
+        defer {
+            ds.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
+        }
+        ds.proxyConfigurations = try ProxyManager.proxyConfigurations(for: space.proxy)
+        XCTAssertFalse(ds.proxyConfigurations.isEmpty)
+
+        _ = WebViewFactory.makeWebView(for: space)
+        XCTAssertTrue(ds.proxyConfigurations.isEmpty)
+    }
+
+    func testBrowserStateAttemptGenerationBumpsOnRetryAndSwitch() {
+        let state = BrowserState()
+        let g0 = state.proxyAttemptGeneration
+        state.bumpProxyAttemptGeneration()
+        XCTAssertEqual(state.proxyAttemptGeneration, g0 + 1)
+        state.prepareForSpaceSwitch(homepageURL: "https://chatgpt.com/")
+        XCTAssertEqual(state.proxyAttemptGeneration, g0 + 2)
+    }
 }
 
 private final class MockKeychainProvider: KeychainKeyProviding {
@@ -646,6 +901,17 @@ private struct MockAuthEvaluator: AuthPolicyEvaluating {
     let success: Bool
     let errorCode: Int?
     let errorMessage: String?
+    var biometryAvailable: Bool = true
+    var biometryKind: BiometricKind = .faceID
+
+    func capabilityStatus() -> AuthCapabilityStatus {
+        AuthCapabilityStatus(
+            biometryAvailable: biometryAvailable,
+            devicePasscodeAvailable: available,
+            biometryKind: biometryKind,
+            detail: biometryAvailable ? "\(biometryKind.rawValue) 可用" : (availabilityError ?? "不可用")
+        )
+    }
 
     func canEvaluateDeviceOwnerAuth() -> (available: Bool, errorMessage: String?) {
         (available, availabilityError)
