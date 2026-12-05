@@ -79,6 +79,10 @@ private final class SubscriptionRedirectGuard: NSObject, URLSessionDownloadDeleg
     }
 
     func urlSession(_ session: URLSession,
+                    downloadTask: URLSessionDownloadTask,
+                    didFinishDownloadingTo location: URL) {}
+
+    func urlSession(_ session: URLSession,
                     task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest,
@@ -263,7 +267,7 @@ enum ProxyManager {
 
     /// 把 URLSession 的错误翻译成人话：超时就是超时，拒连就是拒连。
 
-    struct IPSourceFinding: Identifiable, Sendable {
+    struct IPSourceFinding: Identifiable, Sendable, Equatable {
         let sourceName: String
         let ip: String?
         let countryCode: String?
@@ -277,7 +281,7 @@ enum ProxyManager {
         var id: String { sourceName }
     }
 
-    struct IPPurityReport: Sendable {
+    struct IPPurityReport: Sendable, Equatable {
         let exitIP: String?
         let countryCode: String?
         let city: String?
