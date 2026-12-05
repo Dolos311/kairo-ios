@@ -123,8 +123,8 @@ enum SingBoxConfig {
                 "servers": [
                     // 新格式（1.12+）：必须带 type。老格式 address 在 1.14 已删，
                     // 写错了整个配置起不来——2026-12-03 的测速全部超时就是它。
-                    ["tag": "proxy-dns", "type": "tcp", "server": "1.1.1.1", "detour": "proxy"],
-                    ["tag": "proxy-dns-bak", "type": "tcp", "server": "1.0.0.1", "detour": "proxy"],
+                    ["tag": "proxy-dns", "type": "https", "server": "1.1.1.1", "detour": "proxy"],
+                    ["tag": "proxy-dns-bak", "type": "https", "server": "1.0.0.1", "detour": "proxy"],
                     // type: local = 手机自己的系统解析器（sing-box 内置，
                     // Darwin 上走系统 DNS 配置）。千万别写
                     // "detour": "direct"——direct 出站是空的
@@ -281,10 +281,10 @@ enum SingBoxConfig {
                 "server": node.host, "server_port": node.port,
                 "password": password,
             ]
-            // Trojan 一定是 TLS；没填 SNI 就用节点域名。
+            // Trojan 一定是 TLS；没填 SNI 或 SNI 为空串就用节点域名。
             var tls: [String: Any] = [
                 "enabled": true,
-                "server_name": node.sni ?? node.host,
+                "server_name": effectiveSNI(for: node),
             ]
             if let alpn = node.alpn, !alpn.isEmpty { tls["alpn"] = alpn }
             if node.skipCertVerify && node.allowInsecureConfirmed { tls["insecure"] = true }
@@ -301,7 +301,7 @@ enum SingBoxConfig {
             }
             var tls: [String: Any] = [
                 "enabled": true,
-                "server_name": node.sni ?? node.host,
+                "server_name": effectiveSNI(for: node),
             ]
             if let alpn = node.alpn, !alpn.isEmpty { tls["alpn"] = alpn }
             if node.skipCertVerify && node.allowInsecureConfirmed { tls["insecure"] = true }
@@ -355,11 +355,18 @@ enum SingBoxConfig {
         return fp
     }
 
+    private static func effectiveSNI(for node: ProxyNode) -> String {
+        if let sni = node.sni, !sni.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return sni
+        }
+        return node.host
+    }
+
     private static func tlsObject(for node: ProxyNode) -> [String: Any]? {
         guard node.tls else { return nil }
         var tls: [String: Any] = [
             "enabled": true,
-            "server_name": node.sni ?? node.host,
+            "server_name": effectiveSNI(for: node),
         ]
         if let alpn = node.alpn, !alpn.isEmpty { tls["alpn"] = alpn }
         if node.skipCertVerify && node.allowInsecureConfirmed { tls["insecure"] = true }
