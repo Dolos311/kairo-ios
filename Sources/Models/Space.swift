@@ -170,6 +170,38 @@ struct Space: Identifiable, Codable, Equatable {
 /// Pinned, coherent fingerprint. Generated once, never randomised per launch.
 /// A fingerprint whose parts disagree (US IP + Shanghai timezone + zh-CN)
 /// is more suspicious than a plain real one.
+enum UserAgentKind: String, Codable, Equatable, CaseIterable {
+    /// 标准化 WKWebView 兼容 UA（不含 Version/ 与 Safari/604.1，与底层 WKWebView 引擎一致）
+    case wkWebView
+    /// 独立维护的 Safari 兼容 UA 模板（含独立版本声明与 Safari/604.1，仅作兼容性备选）
+    case safari
+}
+
+/// 集中管理的本地 UA 模板策略（单一事实来源）：
+/// - 目标是提供稳定、可控、兼容性良好的浏览器环境，而非采集或冒充真实设备；
+/// - 绝不通过 ProcessInfo 系统版本推导 Safari Version/X.Y；
+/// - 调整 UA 仅影响浏览器兼容性识别，不改变真实 IP 地理位置或服务端地区授权。
+enum UserAgentTemplatePolicy {
+    static let defaultKind: UserAgentKind = .wkWebView
+
+    /// 标准化 WKWebView 兼容模板（Mobile/15E148 为 WebKit 历史冻结兼容标记，不代表真机 Build）
+    static let standardizedWKWebViewTemplate =
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148"
+
+    /// 独立维护的 Safari 兼容模板（Version/18.6 为独立模板常量，绝不从 iOS 18_7 推导）
+    static let standardizedSafariTemplate =
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Mobile/15E148 Safari/604.1"
+
+    static func userAgent(for kind: UserAgentKind) -> String {
+        switch kind {
+        case .wkWebView:
+            return standardizedWKWebViewTemplate
+        case .safari:
+            return standardizedSafariTemplate
+        }
+    }
+}
+
 struct FingerprintProfile: Codable, Equatable {
     var locale: String        // "en-US"
     var language: String      // "en-US"
@@ -187,13 +219,105 @@ struct FingerprintProfile: Codable, Equatable {
     var maxTouchPoints: Int = 5   // iPhone 一律 5 点触控
     var colorDepth: Int = 24      // iPhone 屏幕色深（24 / 30 bit）
     var deviceLabel: String? = nil
+    var userAgentKind: UserAgentKind = UserAgentTemplatePolicy.defaultKind
 
-    static func defaultEnglish() -> FingerprintProfile {
-        FingerprintProfile(
-            locale: "en-US",
-            language: "en-US",
-            timeZoneID: "America/New_York",
-            userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1",
+    static let defaultUserAgentKind: UserAgentKind = UserAgentTemplatePolicy.defaultKind
+
+    init(
+        locale: String,
+        language: String,
+        timeZoneID: String,
+        userAgent: String,
+        platform: String,
+        screenWidth: Int,
+        screenHeight: Int,
+        devicePixelRatio: Double,
+        webGLVendor: String,
+        webGLRenderer: String,
+        hardwareConcurrency: Int,
+        deviceMemoryGB: Int,
+        webRTCBlocked: Bool,
+        maxTouchPoints: Int = 5,
+        colorDepth: Int = 24,
+        deviceLabel: String? = nil,
+        userAgentKind: UserAgentKind = UserAgentTemplatePolicy.defaultKind
+    ) {
+        self.locale = locale
+        self.language = language
+        self.timeZoneID = timeZoneID
+        self.userAgent = userAgent
+        self.platform = platform
+        self.screenWidth = screenWidth
+        self.screenHeight = screenHeight
+        self.devicePixelRatio = devicePixelRatio
+        self.webGLVendor = webGLVendor
+        self.webGLRenderer = webGLRenderer
+        self.hardwareConcurrency = hardwareConcurrency
+        self.deviceMemoryGB = deviceMemoryGB
+        self.webRTCBlocked = webRTCBlocked
+        self.maxTouchPoints = maxTouchPoints
+        self.colorDepth = colorDepth
+        self.deviceLabel = deviceLabel
+        self.userAgentKind = userAgentKind
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case locale, language, timeZoneID, userAgent, platform
+        case screenWidth, screenHeight, devicePixelRatio
+        case webGLVendor, webGLRenderer, hardwareConcurrency, deviceMemoryGB
+        case webRTCBlocked, maxTouchPoints, colorDepth, deviceLabel, userAgentKind
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        locale = try c.decode(String.self, forKey: .locale)
+        language = try c.decode(String.self, forKey: .language)
+        timeZoneID = try c.decode(String.self, forKey: .timeZoneID)
+        userAgent = try c.decode(String.self, forKey: .userAgent)
+        platform = try c.decode(String.self, forKey: .platform)
+        screenWidth = try c.decode(Int.self, forKey: .screenWidth)
+        screenHeight = try c.decode(Int.self, forKey: .screenHeight)
+        devicePixelRatio = try c.decode(Double.self, forKey: .devicePixelRatio)
+        webGLVendor = try c.decode(String.self, forKey: .webGLVendor)
+        webGLRenderer = try c.decode(String.self, forKey: .webGLRenderer)
+        hardwareConcurrency = try c.decode(Int.self, forKey: .hardwareConcurrency)
+        deviceMemoryGB = try c.decode(Int.self, forKey: .deviceMemoryGB)
+        webRTCBlocked = try c.decode(Bool.self, forKey: .webRTCBlocked)
+        maxTouchPoints = try c.decodeIfPresent(Int.self, forKey: .maxTouchPoints) ?? 5
+        colorDepth = try c.decodeIfPresent(Int.self, forKey: .colorDepth) ?? 24
+        deviceLabel = try c.decodeIfPresent(String.self, forKey: .deviceLabel)
+        if let explicitKind = try c.decodeIfPresent(UserAgentKind.self, forKey: .userAgentKind) {
+            userAgentKind = explicitKind
+        } else {
+            userAgentKind = Self.inferUserAgentKind(from: userAgent)
+        }
+    }
+
+    static func inferUserAgentKind(from ua: String) -> UserAgentKind {
+        if ua.contains("Version/") && ua.contains("Safari/") {
+            return .safari
+        }
+        return .wkWebView
+    }
+
+    static func buildUserAgent(kind: UserAgentKind = UserAgentTemplatePolicy.defaultKind) -> String {
+        UserAgentTemplatePolicy.userAgent(for: kind)
+    }
+
+    static func defaultEnglish(
+        userAgentKind: UserAgentKind = UserAgentTemplatePolicy.defaultKind,
+        locale: String = "en-US",
+        language: String = "en-US",
+        timeZoneID: String = "America/New_York"
+    ) -> FingerprintProfile {
+        let safeLocale = AIRegionPolicy.isSupportedFingerprint(timeZoneID: timeZoneID, locale: locale, language: language) ? locale : "en-US"
+        let safeLanguage = AIRegionPolicy.isSupportedFingerprint(timeZoneID: timeZoneID, locale: locale, language: language) ? language : "en-US"
+        let safeTZ = AIRegionPolicy.isSupportedFingerprint(timeZoneID: timeZoneID, locale: safeLocale, language: safeLanguage) ? timeZoneID : "America/New_York"
+        return FingerprintProfile(
+            locale: safeLocale,
+            language: safeLanguage,
+            timeZoneID: safeTZ,
+            userAgent: buildUserAgent(kind: userAgentKind),
             platform: "iPhone",
             screenWidth: 393,
             screenHeight: 852,
@@ -202,7 +326,8 @@ struct FingerprintProfile: Codable, Equatable {
             webGLRenderer: "Apple GPU",
             hardwareConcurrency: 6,
             deviceMemoryGB: 8,
-            webRTCBlocked: true
+            webRTCBlocked: true,
+            userAgentKind: userAgentKind
         )
     }
 
@@ -231,53 +356,39 @@ struct FingerprintProfile: Codable, Equatable {
         }
     }
 
-    /// 随机生成一个指纹——只在创建空间时生成一次，创建后不能改。
-    ///
-    /// 安全的做法（fingerprint-suite / Camoufox / Persona Studio）：
-    /// 指纹不是逐项随机拼出来的，是从真实设备数据里整套取出来的——
-    /// 先选一个真实机型原型（archetype），再从这个原型里取出一整套
-    /// 互相吻合的参数（屏幕、UA、iOS 版本、核心数、内存、显卡、触控点、
-    /// 色深），时区按代理国家来，浏览器语言固定 en-US。
-    /// 逐项随机拼的指纹各部分对不上（比如 iPhone 15 的屏幕配着
-    /// iPhone 17 的内存），比真机型更可疑，检测方一眼就能看出来。
-    /// fingerprint-suite 的做法就是这样：用真实浏览器指纹数据集，
-    /// 一次取一整套；Camoufox 也是：指纹来自真实浏览器数据。
-    ///
-    /// screenSize 是这台真机的屏幕点数（调用方从 UIScreen 读）：
-    /// 机型只从屏幕尺寸吻合的原型里挑——Camoufox 的规矩，
-    /// “让真实几何成为身份”。屏幕是页面能直接量出来的
-    /// （innerWidth、CSS 媒体查询），指纹里的屏幕和真机不一样，
-    /// 注入脚本改 screen.width 也救不回来（改了就和布局对不上）。
-    /// 所以屏幕必须取真机的，只在内存、iOS 版本这些看不见的地方变。
-    /// 屏幕尺寸对不上任何原型（新机型）时，退回全部原型里随机挑。
-    static func random(region: ProxyRegion, screenSize: (width: Int, height: Int)? = nil) -> FingerprintProfile {
+    /// 本地生成稳定且兼容性优先的浏览器环境配置：
+    /// 地区、语言、时区与 UA 模板解耦；绝不采集真实设备信息，也不从系统版本推导 Safari 版本。
+    static func random(
+        region: ProxyRegion,
+        screenSize: (width: Int, height: Int)? = nil,
+        userAgentKind: UserAgentKind = UserAgentTemplatePolicy.defaultKind,
+        locale: String = "en-US",
+        language: String = "en-US"
+    ) -> FingerprintProfile {
         struct Archetype {
-            let device: String   // 显示给用户看的机型名
-            let width: Int       // 屏幕点数（真实值）
+            let device: String
+            let width: Int
             let height: Int
             let cores: Int
             let memoryGB: Int
             let colorDepth: Int
-            let iosVersion: String
-            let safariVersion: String
         }
-        // 真实存在的 iPhone 机型 + 对应屏幕尺寸 + Safari 实际可读变量（iOS/Safari 版本、并发核心数、色深）。
         let archetypes = [
-            Archetype(device: "iPhone 15", width: 393, height: 852, cores: 6, memoryGB: 6, colorDepth: 24, iosVersion: "18_6", safariVersion: "18.6"),
-            Archetype(device: "iPhone 15 Pro", width: 393, height: 852, cores: 6, memoryGB: 8, colorDepth: 30, iosVersion: "18_7", safariVersion: "18.7"),
-            Archetype(device: "iPhone 16", width: 393, height: 852, cores: 4, memoryGB: 8, colorDepth: 24, iosVersion: "26_0", safariVersion: "26.0"),
-            Archetype(device: "iPhone 16", width: 393, height: 852, cores: 6, memoryGB: 8, colorDepth: 30, iosVersion: "26_1", safariVersion: "26.1"),
-            Archetype(device: "iPhone 15 Pro Max", width: 430, height: 932, cores: 6, memoryGB: 8, colorDepth: 24, iosVersion: "18_7", safariVersion: "18.7"),
-            Archetype(device: "iPhone 16 Plus", width: 430, height: 932, cores: 4, memoryGB: 8, colorDepth: 30, iosVersion: "26_0", safariVersion: "26.0"),
-            Archetype(device: "iPhone 16 Pro", width: 402, height: 874, cores: 6, memoryGB: 8, colorDepth: 24, iosVersion: "18_6", safariVersion: "18.6"),
-            Archetype(device: "iPhone 16 Pro", width: 402, height: 874, cores: 4, memoryGB: 8, colorDepth: 30, iosVersion: "18_7", safariVersion: "18.7"),
-            Archetype(device: "iPhone 17", width: 402, height: 874, cores: 6, memoryGB: 12, colorDepth: 24, iosVersion: "26_0", safariVersion: "26.0"),
-            Archetype(device: "iPhone 17 Pro", width: 402, height: 874, cores: 6, memoryGB: 12, colorDepth: 30, iosVersion: "26_1", safariVersion: "26.1"),
-            Archetype(device: "iPhone 16 Pro Max", width: 440, height: 956, cores: 6, memoryGB: 8, colorDepth: 24, iosVersion: "18_7", safariVersion: "18.7"),
-            Archetype(device: "iPhone 17 Pro Max", width: 440, height: 956, cores: 6, memoryGB: 12, colorDepth: 30, iosVersion: "26_0", safariVersion: "26.0"),
-            Archetype(device: "iPhone 17 Pro Max", width: 440, height: 956, cores: 4, memoryGB: 12, colorDepth: 24, iosVersion: "26_1", safariVersion: "26.1"),
-            Archetype(device: "iPhone 16e", width: 390, height: 844, cores: 4, memoryGB: 8, colorDepth: 24, iosVersion: "18_7", safariVersion: "18.7"),
-            Archetype(device: "iPhone 16e", width: 390, height: 844, cores: 6, memoryGB: 8, colorDepth: 24, iosVersion: "26_0", safariVersion: "26.0"),
+            Archetype(device: "iPhone 15", width: 393, height: 852, cores: 6, memoryGB: 6, colorDepth: 24),
+            Archetype(device: "iPhone 15 Pro", width: 393, height: 852, cores: 6, memoryGB: 8, colorDepth: 30),
+            Archetype(device: "iPhone 16", width: 393, height: 852, cores: 4, memoryGB: 8, colorDepth: 24),
+            Archetype(device: "iPhone 16", width: 393, height: 852, cores: 6, memoryGB: 8, colorDepth: 30),
+            Archetype(device: "iPhone 15 Pro Max", width: 430, height: 932, cores: 6, memoryGB: 8, colorDepth: 24),
+            Archetype(device: "iPhone 16 Plus", width: 430, height: 932, cores: 4, memoryGB: 8, colorDepth: 30),
+            Archetype(device: "iPhone 16 Pro", width: 402, height: 874, cores: 6, memoryGB: 8, colorDepth: 24),
+            Archetype(device: "iPhone 16 Pro", width: 402, height: 874, cores: 4, memoryGB: 8, colorDepth: 30),
+            Archetype(device: "iPhone 17", width: 402, height: 874, cores: 6, memoryGB: 12, colorDepth: 24),
+            Archetype(device: "iPhone 17 Pro", width: 402, height: 874, cores: 6, memoryGB: 12, colorDepth: 30),
+            Archetype(device: "iPhone 16 Pro Max", width: 440, height: 956, cores: 6, memoryGB: 8, colorDepth: 24),
+            Archetype(device: "iPhone 17 Pro Max", width: 440, height: 956, cores: 6, memoryGB: 12, colorDepth: 30),
+            Archetype(device: "iPhone 17 Pro Max", width: 440, height: 956, cores: 4, memoryGB: 12, colorDepth: 24),
+            Archetype(device: "iPhone 16e", width: 390, height: 844, cores: 4, memoryGB: 8, colorDepth: 24),
+            Archetype(device: "iPhone 16e", width: 390, height: 844, cores: 6, memoryGB: 8, colorDepth: 24),
         ]
         let pool: [Archetype]
         if let screenSize {
@@ -287,11 +398,13 @@ struct FingerprintProfile: Codable, Equatable {
             pool = archetypes
         }
         let arch = pool.randomElement()!
+        let safeLocale = AIRegionPolicy.isSupportedFingerprint(timeZoneID: region.timeZoneID, locale: locale, language: language) ? locale : "en-US"
+        let safeLanguage = AIRegionPolicy.isSupportedFingerprint(timeZoneID: region.timeZoneID, locale: locale, language: language) ? language : "en-US"
         return FingerprintProfile(
-            locale: "en-US",
-            language: "en-US",
+            locale: safeLocale,
+            language: safeLanguage,
             timeZoneID: region.timeZoneID,
-            userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS \(arch.iosVersion) like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/\(arch.safariVersion) Mobile/15E148 Safari/604.1",
+            userAgent: buildUserAgent(kind: userAgentKind),
             platform: "iPhone",
             screenWidth: arch.width,
             screenHeight: arch.height,
@@ -303,7 +416,8 @@ struct FingerprintProfile: Codable, Equatable {
             webRTCBlocked: true,
             maxTouchPoints: 5,
             colorDepth: arch.colorDepth,
-            deviceLabel: arch.device
+            deviceLabel: arch.device,
+            userAgentKind: userAgentKind
         )
     }
 
