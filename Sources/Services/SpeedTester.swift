@@ -41,7 +41,7 @@ enum SpeedTester {
         sessionConfig.timeoutIntervalForResource = timeout + 2
         let session = URLSession(configuration: sessionConfig)
         defer { session.invalidateAndCancel() }
-        guard let url = URL(string: "http://detectportal.firefox.com/success.txt") else { return nil }
+        guard let url = URL(string: "https://detectportal.firefox.com/success.txt") else { return nil }
         let start = Date()
         do {
             let (_, response) = try await session.data(from: url)
