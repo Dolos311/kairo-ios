@@ -62,10 +62,17 @@ final class BrowserState: ObservableObject {
 
     func load(urlString raw: String) {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
         if !text.contains("://") { text = "https://" + text }
-        guard let url = URL(string: text), let webView else { return }
-        urlString = text
-        webView.load(URLRequest(url: url))
+        guard let url = URL(string: text),
+              let scheme = url.scheme?.lowercased(),
+              (scheme == "https" || scheme == "http"),
+              url.host?.isEmpty == false,
+              let webView else { return }
+        urlString = url.absoluteString
+        var req = URLRequest(url: url)
+        req.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
+        webView.load(req)
     }
 }
 
@@ -84,6 +91,8 @@ struct BrowserView: View {
     @State private var statusText: String = "正在准备安全网络…"
     @State private var isRecoveringProxy = false
     @State private var recoveryNonce: UInt64 = 0
+    @State private var quickExitTask: Task<Void, Never>?
+    @State private var foregroundRecoveryTask: Task<Void, Never>?
 
     var body: some View {
         ZStack {
@@ -155,9 +164,15 @@ struct BrowserView: View {
                 .padding(.horizontal, 20)
             } else if browserState.readyStages.canMountWebView {
                 MuseWebView(space: space, state: browserState, onProcessTerminate: {
+                    let expectedSpaceID = space.id
+                    let expectedSwitchGen = browserState.switchGeneration
+                    let expectedAttemptGen = browserState.proxyAttemptGeneration
                     Task {
-                        let result = await store.recoverProxy(for: space.id, subscriptionStore: subscriptionStore)
-                        guard store.activeSpaceID == space.id else { return }
+                        let result = await store.recoverProxy(for: expectedSpaceID, subscriptionStore: subscriptionStore)
+                        guard !Task.isCancelled,
+                              store.activeSpaceID == expectedSpaceID,
+                              browserState.switchGeneration == expectedSwitchGen,
+                              browserState.proxyAttemptGeneration == expectedAttemptGen else { return }
                         if result.succeeded {
                             browserState.reload()
                         } else {
@@ -207,7 +222,7 @@ struct BrowserView: View {
                     guard let node = currentNode else {
                         throw ProxyManager.ProxyError.proxyUnreachable("未找到绑定节点配置")
                     }
-                    if !CoreManager.shared.isCoreActive(spaceID: space.id, nodeLabel: node.label) {
+                    if !CoreManager.shared.isCoreActive(spaceID: space.id, node: node) {
                         CrashTrace.log("BrowserView.task startCore")
                         try await CoreManager.shared.startCore(for: space, node: node)
                         CrashTrace.log("BrowserView.task startCore ok")
@@ -247,7 +262,8 @@ struct BrowserView: View {
                     browserState.readyStages.exitVerified = true
 
                     // 后台轻校验出口 IP 是否漂移或落入限制区；一旦失败立即断网并失效缓存。
-                    Task {
+                    quickExitTask?.cancel()
+                    quickExitTask = Task {
                         let quick = await ProxyManager.quickExitIPCheck(proxy: space.proxy)
                         guard !Task.isCancelled,
                               store.activeSpaceID == expectedSpaceID,
@@ -366,17 +382,30 @@ struct BrowserView: View {
                 }
                 return space.lastAppliedNode
             }()
-            Task {
-                guard store.activeSpaceID == targetSpaceID else { return }
+            let expectedSwitchGen = browserState.switchGeneration
+            let expectedAttemptGen = browserState.proxyAttemptGeneration
+            foregroundRecoveryTask?.cancel()
+            foregroundRecoveryTask = Task {
+                guard !Task.isCancelled,
+                      store.activeSpaceID == targetSpaceID,
+                      browserState.switchGeneration == expectedSwitchGen,
+                      browserState.proxyAttemptGeneration == expectedAttemptGen else { return }
                 var needsFullRecover = CoreManager.shared.networkChangedSinceVerification
                     || WKWebsiteDataStore(forIdentifier: targetStoreID).proxyConfigurations.isEmpty
                 if space.proxy.kind == .local, let node = resolvedNode {
                     let (alive, _) = await CoreManager.shared.ensureSpaceCoreAlive(for: space, node: node)
+                    guard !Task.isCancelled,
+                          store.activeSpaceID == targetSpaceID,
+                          browserState.switchGeneration == expectedSwitchGen,
+                          browserState.proxyAttemptGeneration == expectedAttemptGen else { return }
                     if !alive { needsFullRecover = true }
                 }
                 if needsFullRecover {
                     let result = await store.recoverProxy(for: targetSpaceID, subscriptionStore: subscriptionStore)
-                    guard store.activeSpaceID == targetSpaceID else { return }
+                    guard !Task.isCancelled,
+                          store.activeSpaceID == targetSpaceID,
+                          browserState.switchGeneration == expectedSwitchGen,
+                          browserState.proxyAttemptGeneration == expectedAttemptGen else { return }
                     if !result.succeeded {
                         browserState.readyStages = SpaceReadyStages()
                         loadError = "\(result.message)（阶段：\(result.stage)）\n当前空间保持离线，不会直连。"
@@ -395,6 +424,12 @@ struct BrowserView: View {
             Button("知道了", role: .cancel) { browserState.blockedAI = nil }
         } message: {
             Text("刚才那个链接是\(browserState.blockedAI ?? "另一个 AI")的登录页。一个空间只能登录一个 AI，要用它请新建一个空间。")
+        }
+        .onDisappear {
+            quickExitTask?.cancel()
+            quickExitTask = nil
+            foregroundRecoveryTask?.cancel()
+            foregroundRecoveryTask = nil
         }
     }
 
@@ -505,6 +540,9 @@ struct MuseWebView: UIViewRepresentable {
         uiView.navigationDelegate = nil
         uiView.uiDelegate = nil
         coordinator.detach()
+        if coordinator.matchesStateWebView(uiView) {
+            coordinator.clearStateWebView()
+        }
         SwitchDiagnostics.shared.markOldWebViewDismantled(spaceID: coordinator.space.id)
     }
 
@@ -534,6 +572,16 @@ struct MuseWebView: UIViewRepresentable {
             self.onProcessTerminate = onProcessTerminate
         }
 
+        @MainActor
+        func matchesStateWebView(_ webView: WKWebView) -> Bool {
+            state.webView === webView
+        }
+
+        @MainActor
+        func clearStateWebView() {
+            state.webView = nil
+        }
+
         /// 主框架导航的守门员，只拦两件事，别的都放行：
         /// 1. 链接里带的追踪参数（utm_*、fbclid、gclid……）先去掉，
         ///    再打开干净的网址；
@@ -551,9 +599,13 @@ struct MuseWebView: UIViewRepresentable {
                 decisionHandler(.cancel)
                 return
             }
-            // 强制防 HTTP 降级重定向（HTTPS-Only）：拦截明文 http://（含 3xx 跳转降级）并自动升级为 https://。
+            // 强制防 HTTP 降级重定向（HTTPS-Only）：仅对主框架执行升级跳转；子框架明文 http:// 直接拦截，防止把主页面带偏。
             let httpsOnly = UserDefaults.standard.object(forKey: "httpsOnly") as? Bool ?? true
             if scheme == "http" && httpsOnly {
+                guard navigationAction.targetFrame?.isMainFrame == true else {
+                    decisionHandler(.cancel)
+                    return
+                }
                 let pathKey = "\(url.host?.lowercased() ?? "")\(url.path)"
                 if upgradedHTTPPaths.contains(pathKey) {
                     decisionHandler(.cancel)
@@ -572,6 +624,7 @@ struct MuseWebView: UIViewRepresentable {
                         decisionHandler(.cancel)
                         var req = navigationAction.request
                         req.url = upgraded
+                        req.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
                         webView.load(req)
                         return
                     }
@@ -596,10 +649,15 @@ struct MuseWebView: UIViewRepresentable {
                 Task { @MainActor in state.blockedAI = other.label }
                 return
             }
-            if navigationAction.request.value(forHTTPHeaderField: "Accept-Language") != "en-US,en;q=0.9",
-               lastAlignedURL != url,
-               navigationAction.navigationType == .linkActivated,
-               navigationAction.request.httpMethod == "GET" {
+            let currentAcceptLang = navigationAction.request.value(forHTTPHeaderField: "Accept-Language")
+            if currentAcceptLang == "en-US,en;q=0.9" {
+                if lastAlignedURL == url { lastAlignedURL = nil }
+            } else if lastAlignedURL != url,
+                      (navigationAction.request.httpMethod ?? "GET") == "GET",
+                      navigationAction.navigationType != .formSubmitted,
+                      navigationAction.navigationType != .formResubmitted {
+                // 覆盖返回上一页(.backForward)、刷新(.reload)、JS跳转(.other)与点击链接(.linkActivated)，
+                // 防止从外部网站返回 Muse 等 AI 页面时携带系统中文 Accept-Language 导致界面切回中文。
                 lastAlignedURL = url
                 var aligned = navigationAction.request
                 aligned.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
