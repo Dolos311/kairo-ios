@@ -8,7 +8,7 @@ import UIKit
 /// - 点按或长按上下滑动呼出 iOS 26 原生系统级液态玻璃菜单；
 /// - 菜单顶部极简展示「延迟彩点 · 节点延迟 · 真实代理国旗与国家 ›」，切换空间保留自定义头像与前置勾选。
 private struct FloatingOrbSizePreferenceKey: PreferenceKey {
-    static var defaultValue: CGSize = CGSize(width: 128, height: 34)
+    static let defaultValue: CGSize = CGSize(width: 128, height: 34)
     static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
         value = nextValue()
     }
