@@ -34,9 +34,15 @@ final class BrowserState: ObservableObject {
     @Published var sessionIssue: String?
     @Published var readyStages = SpaceReadyStages()
     @Published private(set) var switchGeneration: UInt64 = 0
+    @Published private(set) var proxyAttemptGeneration: UInt64 = 0
+
+    func bumpProxyAttemptGeneration() {
+        proxyAttemptGeneration &+= 1
+    }
 
     func prepareForSpaceSwitch(homepageURL: String) {
         switchGeneration &+= 1
+        proxyAttemptGeneration &+= 1
         webView?.stopLoading()
         webView = nil
         progress = 0
@@ -75,7 +81,9 @@ struct BrowserView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var loadError: String?
     @State private var driftedIP: (oldIP: String, newIP: String)?
-    @State private var statusText: String = "正在准备安全网络…" 
+    @State private var statusText: String = "正在准备安全网络…"
+    @State private var isRecoveringProxy = false
+    @State private var recoveryNonce: UInt64 = 0
 
     var body: some View {
         ZStack {
@@ -86,10 +94,40 @@ struct BrowserView: View {
                     Text(loadError)
                 } actions: {
                     if space.proxy.kind != .none {
-                        Button("重新打开代理") {
-                            store.setProxyEnabled(true, for: space)
+                        Button {
+                            guard !isRecoveringProxy else { return }
+                            isRecoveringProxy = true
+                            statusText = "正在恢复本地安全代理…"
+                            Task {
+                                let result = await store.recoverProxy(for: space.id, subscriptionStore: subscriptionStore)
+                                guard store.activeSpaceID == space.id else {
+                                    isRecoveringProxy = false
+                                    return
+                                }
+                                if result.succeeded {
+                                    loadError = nil
+                                    driftedIP = nil
+                                    recoveryNonce &+= 1
+                                } else {
+                                    let vpnHint = result.externalVPN.state == .suspected
+                                        ? "\n\n提示：\(result.externalVPN.summary)"
+                                        : ""
+                                    loadError = "\(result.message)（阶段：\(result.stage)）\n这个空间保持离线，不会直连。\(vpnHint)"
+                                }
+                                isRecoveringProxy = false
+                            }
+                        } label: {
+                            if isRecoveringProxy {
+                                HStack(spacing: 8) {
+                                    ProgressView().controlSize(.small)
+                                    Text("正在恢复代理…")
+                                }
+                            } else {
+                                Text("重新打开代理")
+                            }
                         }
                         .buttonStyle(.glassProminent)
+                        .disabled(isRecoveringProxy)
                     }
                     Button("打开设置") { onSettings() }
                         .buttonStyle(.glass)
@@ -116,7 +154,18 @@ struct BrowserView: View {
                 .liquidGlassBar()
                 .padding(.horizontal, 20)
             } else if browserState.readyStages.canMountWebView {
-                MuseWebView(space: space, state: browserState)
+                MuseWebView(space: space, state: browserState, onProcessTerminate: {
+                    Task {
+                        let result = await store.recoverProxy(for: space.id, subscriptionStore: subscriptionStore)
+                        guard store.activeSpaceID == space.id else { return }
+                        if result.succeeded {
+                            browserState.reload()
+                        } else {
+                            browserState.readyStages = SpaceReadyStages()
+                            loadError = "\(result.message)（阶段：\(result.stage)）\n当前空间保持离线，不会直连。"
+                        }
+                    }
+                })
                     .id(proxySignature)
                     .ignoresSafeArea(edges: .bottom)
             } else {
@@ -131,6 +180,8 @@ struct BrowserView: View {
         .task(id: proxySignature) {
             let expectedSpaceID = space.id
             let expectedGen = browserState.switchGeneration
+            browserState.bumpProxyAttemptGeneration()
+            let expectedAttemptGen = browserState.proxyAttemptGeneration
             browserState.readyStages = SpaceReadyStages()
             loadError = nil
             driftedIP = nil
@@ -141,10 +192,13 @@ struct BrowserView: View {
                     throw ProxyManager.ProxyError.noProxyConfigured
                 }
                 let currentNode: ProxyNode? = {
-                    guard space.proxy.kind == .local,
-                          let subID = UUID(uuidString: space.proxy.subscriptionID ?? ""),
-                          let label = space.proxy.nodeLabel else { return nil }
-                    return subscriptionStore.node(subscriptionID: subID, label: label)
+                    guard space.proxy.kind == .local else { return nil }
+                    if let subID = UUID(uuidString: space.proxy.subscriptionID ?? ""),
+                       let label = space.proxy.nodeLabel,
+                       let live = subscriptionStore.node(subscriptionID: subID, label: label) {
+                        return live
+                    }
+                    return space.lastAppliedNode
                 }()
 
                 // 阶段 1：coreReady
@@ -194,7 +248,10 @@ struct BrowserView: View {
                     // 后台轻校验出口 IP 是否漂移或落入限制区；一旦失败立即断网并失效缓存。
                     Task {
                         let quick = await ProxyManager.quickExitIPCheck(proxy: space.proxy)
-                        guard !Task.isCancelled, store.activeSpaceID == expectedSpaceID, browserState.switchGeneration == expectedGen else { return }
+                        guard !Task.isCancelled,
+                              store.activeSpaceID == expectedSpaceID,
+                              browserState.switchGeneration == expectedGen,
+                              browserState.proxyAttemptGeneration == expectedAttemptGen else { return }
                         if quick.ip == nil && quick.countryCode == nil {
                             if let currentNode { CoreManager.shared.invalidateNodeVerification(for: currentNode) }
                             CoreManager.shared.stopCore(for: space)
@@ -284,21 +341,48 @@ struct BrowserView: View {
                 )
                 // 失败要写原因：内核哪一步失败、节点为什么不通，
                 // 都在 error 里，别只写一句“代理没准备好”。
-                let vpnHint = ProxyManager.activeSystemVPNInterfaces().isEmpty
-                    ? ""
-                    : "\n\n提示：检测到手机正在运行系统 VPN，iOS 会强制把 Kairo 的节点流量再转发给系统 VPN，容易导致连不上或卡顿，建议先关闭系统 VPN。"
+                let vpnReport = ProxyManager.detectExternalVPN()
+                let vpnHint = vpnReport.state == .suspected
+                    ? "\n\n提示：\(vpnReport.summary)。"
+                    : ""
                 loadError = space.proxyEnabled
                     ? error.localizedDescription + "这个空间保持离线，不会直连。" + vpnHint
                     : "代理是关闭的，打开代理后才能联网。"
             }
         }
         .onChange(of: scenePhase) { _, phase in
-            guard phase == .active, space.proxyEnabled, space.proxy.kind == .local,
-                  let subID = UUID(uuidString: space.proxy.subscriptionID ?? ""),
-                  let label = space.proxy.nodeLabel,
-                  let node = subscriptionStore.node(subscriptionID: subID, label: label) else { return }
+            guard phase == .active, space.proxyEnabled, space.proxy.kind != .none else { return }
+            let targetSpaceID = space.id
+            let targetStoreID = space.dataStoreID
+            let resolvedNode: ProxyNode? = {
+                guard space.proxy.kind == .local else { return nil }
+                if let subID = UUID(uuidString: space.proxy.subscriptionID ?? ""),
+                   let label = space.proxy.nodeLabel,
+                   let live = subscriptionStore.node(subscriptionID: subID, label: label) {
+                    return live
+                }
+                return space.lastAppliedNode
+            }()
             Task {
-                await CoreManager.shared.ensureSpaceCoreAlive(for: space, node: node)
+                guard store.activeSpaceID == targetSpaceID else { return }
+                var needsFullRecover = CoreManager.shared.networkChangedSinceVerification
+                    || WKWebsiteDataStore(forIdentifier: targetStoreID).proxyConfigurations.isEmpty
+                if space.proxy.kind == .local, let node = resolvedNode {
+                    let (alive, _) = await CoreManager.shared.ensureSpaceCoreAlive(for: space, node: node)
+                    if !alive { needsFullRecover = true }
+                }
+                if needsFullRecover {
+                    let result = await store.recoverProxy(for: targetSpaceID, subscriptionStore: subscriptionStore)
+                    guard store.activeSpaceID == targetSpaceID else { return }
+                    if !result.succeeded {
+                        browserState.readyStages = SpaceReadyStages()
+                        loadError = "\(result.message)（阶段：\(result.stage)）\n当前空间保持离线，不会直连。"
+                    } else if loadError != nil {
+                        loadError = nil
+                        driftedIP = nil
+                        recoveryNonce &+= 1
+                    }
+                }
             }
         }
         .alert("这个空间是\(space.ai.label)的", isPresented: Binding(
@@ -313,7 +397,7 @@ struct BrowserView: View {
 
     /// 代理签名：空间、开关、节点、首页、端口任一变了，都要重新配代理、重建 WebView。
     private var proxySignature: String {
-        "\(space.id.uuidString)|\(space.proxyEnabled)|\(space.proxy.kind)|\(space.proxy.nodeLabel ?? "")|\(space.proxy.localPort ?? -1)|\(space.homepageURL)|\(space.lockdownMode)|\(space.canvasFarbling)"
+        "\(space.id.uuidString)|\(space.proxyEnabled)|\(space.proxy.kind)|\(space.proxy.nodeLabel ?? "")|\(space.proxy.localPort ?? -1)|\(space.homepageURL)|\(space.lockdownMode)|\(space.canvasFarbling)|\(recoveryNonce)"
     }
 }
 
@@ -360,8 +444,9 @@ enum TrackingParams {
 struct MuseWebView: UIViewRepresentable {
     let space: Space
     let state: BrowserState
+    var onProcessTerminate: (() -> Void)? = nil
 
-    func makeCoordinator() -> Coordinator { Coordinator(state: state, space: space) }
+    func makeCoordinator() -> Coordinator { Coordinator(state: state, space: space, onProcessTerminate: onProcessTerminate) }
 
     func makeUIView(context: Context) -> WKWebView {
         if #available(iOS 17.0, *) {
@@ -434,14 +519,16 @@ struct MuseWebView: UIViewRepresentable {
         }
         private let state: BrowserState
         let space: Space
+        private let onProcessTerminate: (() -> Void)?
         private weak var attachedWebView: WKWebView?
         private var progressObservation: NSKeyValueObservation?
         private var lastAlignedURL: URL?
-        private var upgradedHTTPAttempts: Set<URL> = []
+        private var upgradedHTTPPaths: Set<String> = []
 
-        init(state: BrowserState, space: Space) {
+        init(state: BrowserState, space: Space, onProcessTerminate: (() -> Void)? = nil) {
             self.state = state
             self.space = space
+            self.onProcessTerminate = onProcessTerminate
         }
 
         /// 主框架导航的守门员，只拦两件事，别的都放行：
@@ -464,7 +551,8 @@ struct MuseWebView: UIViewRepresentable {
             // 强制防 HTTP 降级重定向（HTTPS-Only）：拦截明文 http://（含 3xx 跳转降级）并自动升级为 https://。
             let httpsOnly = UserDefaults.standard.object(forKey: "httpsOnly") as? Bool ?? true
             if scheme == "http" && httpsOnly {
-                if upgradedHTTPAttempts.contains(url) {
+                let pathKey = "\(url.host?.lowercased() ?? "")\(url.path)"
+                if upgradedHTTPPaths.contains(pathKey) {
                     decisionHandler(.cancel)
                     let host = url.host ?? url.absoluteString
                     Task { @MainActor in
@@ -476,8 +564,8 @@ struct MuseWebView: UIViewRepresentable {
                     comps.scheme = "https"
                     if comps.port == 80 { comps.port = nil }
                     if let upgraded = comps.url {
-                        if upgradedHTTPAttempts.count > 64 { upgradedHTTPAttempts.removeAll() }
-                        upgradedHTTPAttempts.insert(url)
+                        if upgradedHTTPPaths.count > 64 { upgradedHTTPPaths.removeAll() }
+                        upgradedHTTPPaths.insert(pathKey)
                         decisionHandler(.cancel)
                         var req = navigationAction.request
                         req.url = upgraded
@@ -494,7 +582,10 @@ struct MuseWebView: UIViewRepresentable {
             }
             if let cleaned = TrackingParams.cleaned(url), cleaned != url {
                 decisionHandler(.cancel)
-                webView.load(URLRequest(url: cleaned))
+                var cleanedReq = navigationAction.request
+                cleanedReq.url = cleaned
+                cleanedReq.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
+                webView.load(cleanedReq)
                 return
             }
             if let other = AIProvider.otherAI(for: url, current: space.ai, customHost: space.customHost) {
@@ -629,6 +720,14 @@ struct MuseWebView: UIViewRepresentable {
             let safeName = (suggestedFilename.isEmpty ? "download" : suggestedFilename)
                 .replacingOccurrences(of: "/", with: "_")
             let dir = FileManager.default.temporaryDirectory.appendingPathComponent("KairoDownloads", isDirectory: true).appendingPathComponent(String(space.id.uuidString.prefix(8)), isDirectory: true)
+            // 清理超过 1 小时的历史下载临时文件，避免敏感导出文件长期滞留沙盒 tmp
+            if let existing = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey]) {
+                let cutoff = Date().addingTimeInterval(-3600)
+                for item in existing {
+                    let mod = (try? item.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+                    if mod < cutoff { try? FileManager.default.removeItem(at: item) }
+                }
+            }
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let dest = dir.appendingPathComponent("\(UUID().uuidString.prefix(6))-\(safeName)")
             activeDownloads[ObjectIdentifier(download)] = dest
@@ -664,8 +763,12 @@ struct MuseWebView: UIViewRepresentable {
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            // 后台内存回收导致 WebContent 进程被杀时，回到前台自动重载恢复，避免白屏卡死。
-            webView.reload()
+            // 后台内存回收导致 WebContent 进程被杀时，先确认代理/内核存活再重载，避免白屏或报错。
+            if let onProcessTerminate {
+                Task { @MainActor in onProcessTerminate() }
+            } else {
+                webView.reload()
+            }
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
