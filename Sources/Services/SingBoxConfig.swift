@@ -184,8 +184,11 @@ enum SingBoxConfig {
                 ["type": "direct", "tag": "direct"],
             ],
             "route": [
-                // 不在路由层拦截任何域名，避免误伤登录与风控验证脚本。
-                "rules": [],
+                // 浏览模式拒绝出站访问内网/回环/链路本地 IP（防网页探测 127.0.0.1:18001/18101 或局域网）；
+                // 不拦截任何公开域名，避免误伤登录与风控验证脚本。
+                "rules": forSpeedTest ? [] : [
+                    ["ip_is_private": true, "action": "reject"],
+                ],
                 "final": "proxy",
                 "auto_detect_interface": true,
                 // 出站服务器自己的域名用本地 DNS 解析（启动引导），
