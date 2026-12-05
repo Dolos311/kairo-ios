@@ -8,7 +8,7 @@ import UIKit
 /// - 点按或长按上下滑动呼出 iOS 26 原生系统级液态玻璃菜单；
 /// - 菜单顶部极简展示「延迟彩点 · 节点延迟 · 真实代理国旗与国家 ›」，切换空间保留自定义头像与前置勾选。
 private struct FloatingOrbSizePreferenceKey: PreferenceKey {
-    static let defaultValue: CGSize = CGSize(width: 128, height: 34)
+    static let defaultValue: CGSize = CGSize(width: 64, height: 34)
     static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
         value = nextValue()
     }
@@ -30,7 +30,7 @@ struct ContentView: View {
     @AppStorage("kairo.orbX") private var orbOffsetX: Double = 0
     @AppStorage("kairo.orbY") private var orbOffsetY: Double = 56
     @GestureState private var dragTranslation: CGSize = .zero
-    @State private var orbSize: CGSize = CGSize(width: 128, height: 34)
+    @State private var orbSize: CGSize = CGSize(width: 64, height: 34)
 
     var body: some View {
         ZStack {
@@ -121,6 +121,7 @@ struct ContentView: View {
                                     Toggle(isOn: Binding(
                                         get: { item.id == store.activeSpaceID },
                                         set: { _ in
+                                            guard item.id != store.activeSpaceID else { return }
                                             browserState.prepareForSpaceSwitch(homepageURL: item.homepageURL)
                                             store.switchTo(item)
                                         }
@@ -160,14 +161,14 @@ struct ContentView: View {
                         .fixedSize()
                         .glassEffect(.regular.interactive(), in: .capsule)
                         .contentShape(Capsule())
-                        .background {
-                            GeometryReader { proxy in
-                                Color.clear.preference(key: FloatingOrbSizePreferenceKey.self, value: proxy.size)
-                            }
-                        }
                     }
                     .buttonStyle(.plain)
                     .menuOrder(.fixed)
+                    .background {
+                        GeometryReader { proxy in
+                            Color.clear.preference(key: FloatingOrbSizePreferenceKey.self, value: proxy.size)
+                        }
+                    }
                     // 使用固定容器坐标系 + highPriorityGesture，避免 Menu 吞掉长距离拖动或 .position 导致坐标系漂移。
                     .highPriorityGesture(
                         DragGesture(minimumDistance: 4, coordinateSpace: .named("orbArea"))
