@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import Network
 import WebKit
 
@@ -41,19 +42,40 @@ import WebKit
 /// per-Space proxy does not.
 /// Subscription tokens must never be forwarded to a different host or
 /// downgraded to HTTP during an automatic redirect.
-private final class SubscriptionRedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+private final class SubscriptionRedirectGuard: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private let allowedHost: String
+    private let maximumBytes: Int64
     private let lock = NSLock()
     private var rejected = false
+    private var oversize = false
 
-    init(allowedHost: String) {
+    init(allowedHost: String, maximumBytes: Int64) {
         self.allowedHost = allowedHost.lowercased()
+        self.maximumBytes = maximumBytes
     }
 
     var didRejectRedirect: Bool {
         lock.lock()
         defer { lock.unlock() }
         return rejected
+    }
+
+    var didRejectOversize: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return oversize
+    }
+
+    func urlSession(_ session: URLSession,
+                    downloadTask: URLSessionDownloadTask,
+                    didWriteData bytesWritten: Int64,
+                    totalBytesWritten: Int64,
+                    totalBytesExpectedToWrite: Int64) {
+        guard totalBytesWritten > maximumBytes else { return }
+        lock.lock()
+        oversize = true
+        lock.unlock()
+        downloadTask.cancel()
     }
 
     func urlSession(_ session: URLSession,
@@ -76,6 +98,13 @@ private final class SubscriptionRedirectGuard: NSObject, URLSessionTaskDelegate,
 
 @MainActor
 enum ProxyManager {
+    static let maximumSubscriptionBytes = 10 * 1024 * 1024
+
+    static func validateSubscriptionPayloadSize(_ byteCount: Int) throws {
+        guard byteCount > 0 else { throw ProxyError.subscriptionFetchFailed }
+        guard byteCount <= maximumSubscriptionBytes else { throw ProxyError.subscriptionTooLarge }
+    }
+
     /// 失败要说得出原因：以前健康检查只返回 true/false，
     /// 浏览器离线只显示一句“代理没准备好”，测速只显示“超时”，
     /// 根本不知道是内核没起来、节点不通还是网站本身的问题。
@@ -332,17 +361,351 @@ enum ProxyManager {
         return (finding?.ip, finding?.countryCode)
     }
 
-    /// 检测手机是否开启了系统级 VPN（如小火箭 / Clash TUN）。
-    /// iOS 沙盒下系统 VPN 会接管全局默认路由，导致 Kairo 内置节点被迫二次套娃转发。
-    nonisolated static func activeSystemVPNInterfaces() -> [String] {
-        guard let dict = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any],
-              let scoped = dict["__SCOPED__"] as? [String: Any] else {
-            return []
+    enum ExternalVPNState: String, Sendable, Equatable {
+        case notDetected = "未发现外部 VPN"
+        case suspected = "疑似存在外部 VPN"
+        case unknown = "检测信息不足，无法确认"
+    }
+
+    struct SystemNetworkSnapshot: Sendable, Equatable {
+        let scopedProxyInterfaces: [String]
+        let runningTunnelInterfaces: [String]
+        let httpProxyEnabled: Bool
+        let httpsProxyEnabled: Bool
+        let socksProxyEnabled: Bool
+        let pacEnabled: Bool
+        let scopedDictAvailable: Bool
+        let ifaddrsAvailable: Bool
+    }
+
+    struct ExternalVPNReport: Sendable, Equatable {
+        let state: ExternalVPNState
+        let interfaces: [String]
+        let evidence: [String]
+        let limitations: [String]
+        let checkedAt: Date
+
+        var summary: String {
+            switch state {
+            case .notDetected:
+                return "未发现外部系统 VPN 或全局代理（仅表示公开接口未见明显异常，不代表绝对安全）"
+            case .suspected:
+                let items = evidence.isEmpty ? interfaces.joined(separator: ", ") : evidence.joined(separator: "；")
+                return "疑似存在外部 VPN 或系统代理（\(items)），Kairo 流量可能受外部路由影响"
+            case .unknown:
+                return "系统网络接口或代理信息不足，无法确认是否存在外部 VPN"
+            }
         }
-        return scoped.keys.filter { key in
-            let lower = key.lowercased()
-            return lower.hasPrefix("utun") || lower.hasPrefix("ppp") || lower.hasPrefix("ipsec") || lower.hasPrefix("tap") || lower.hasPrefix("tun")
-        }.sorted()
+    }
+
+    enum HealthItemStatus: String, Sendable, Equatable {
+        case healthy = "正常"
+        case warning = "警告"
+        case error = "异常"
+        case unknown = "未知 / 无法验证"
+    }
+
+    struct HealthCheckItemResult: Sendable, Equatable {
+        let status: HealthItemStatus
+        let detail: String
+        let reason: String?
+        let checkedAt: Date
+    }
+
+    struct LayeredProxyHealthReport: Sendable, Equatable {
+        let coreRunning: HealthCheckItemResult
+        let localPortReachable: HealthCheckItemResult
+        let nodeReachable: HealthCheckItemResult
+        let exitUsable: HealthCheckItemResult
+        let webKitBound: HealthCheckItemResult
+        let networkChanged: HealthCheckItemResult
+        let externalVPN: ExternalVPNReport
+        let purityReport: IPPurityReport?
+        let checkedAt: Date
+    }
+
+    nonisolated private static func isTunnelInterfaceName(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        return lower.hasPrefix("utun")
+            || lower.hasPrefix("ppp")
+            || lower.hasPrefix("ipsec")
+            || lower.hasPrefix("tap")
+            || lower.hasPrefix("tun")
+    }
+
+    nonisolated static func currentSystemNetworkSnapshot() -> SystemNetworkSnapshot {
+        let dict = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any]
+        let scopedDictAvailable = (dict != nil)
+        let scoped = dict?["__SCOPED__"] as? [String: Any]
+        let scopedIfaces = (scoped?.keys.filter { isTunnelInterfaceName($0) } ?? []).sorted()
+
+        func isNonLoopbackProxyEnabled(enableKey: String, hostKey: String) -> Bool {
+            guard (dict?[enableKey] as? Int) == 1 else { return false }
+            let host = (dict?[hostKey] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            return host != "127.0.0.1" && host != "::1" && host != "localhost"
+        }
+
+        let httpProxyEnabled = isNonLoopbackProxyEnabled(enableKey: "HTTPEnable", hostKey: "HTTPProxy")
+        let httpsProxyEnabled = isNonLoopbackProxyEnabled(enableKey: "HTTPSEnable", hostKey: "HTTPSProxy")
+        let socksProxyEnabled = isNonLoopbackProxyEnabled(enableKey: "SOCKSEnable", hostKey: "SOCKSProxy")
+        let pacEnabled = (dict?["ProxyAutoConfigEnable"] as? Int) == 1
+
+        var runningIfaces: Set<String> = []
+        var ifaddrsAvailable = false
+        var ifaddrPtr: UnsafeMutablePointer<ifaddrs>?
+        if getifaddrs(&ifaddrPtr) == 0, let first = ifaddrPtr {
+            ifaddrsAvailable = true
+            defer { freeifaddrs(ifaddrPtr) }
+            var cursor: UnsafeMutablePointer<ifaddrs>? = first
+            while let ptr = cursor {
+                let flags = Int32(ptr.pointee.ifa_flags)
+                let upAndRunning = (flags & (IFF_UP | IFF_RUNNING)) == (IFF_UP | IFF_RUNNING)
+                if upAndRunning, let cName = ptr.pointee.ifa_name {
+                    let name = String(cString: cName)
+                    if isTunnelInterfaceName(name) {
+                        runningIfaces.insert(name)
+                    }
+                }
+                cursor = ptr.pointee.ifa_next
+            }
+        }
+
+        return SystemNetworkSnapshot(
+            scopedProxyInterfaces: scopedIfaces,
+            runningTunnelInterfaces: runningIfaces.sorted(),
+            httpProxyEnabled: httpProxyEnabled,
+            httpsProxyEnabled: httpsProxyEnabled,
+            socksProxyEnabled: socksProxyEnabled,
+            pacEnabled: pacEnabled,
+            scopedDictAvailable: scopedDictAvailable,
+            ifaddrsAvailable: ifaddrsAvailable
+        )
+    }
+
+    nonisolated static func evaluateExternalVPN(
+        snapshot: SystemNetworkSnapshot,
+        now: Date = Date()
+    ) -> ExternalVPNReport {
+        let limitations = [
+            "iOS 沙盒限制：Kairo 无法枚举、识别或关闭其他 VPN 应用。",
+            "utun 接口可能来自 iCloud 专用代理、系统服务或网络切换残留，仅作风险提示，不作为绝对判断。",
+            "未发现外部 VPN 仅表示当前公开系统接口无明显异常，不代表设备绝对安全。"
+        ]
+
+        if !snapshot.scopedDictAvailable && !snapshot.ifaddrsAvailable {
+            return ExternalVPNReport(
+                state: .unknown,
+                interfaces: [],
+                evidence: ["无法读取系统代理设置与活跃网络接口"],
+                limitations: limitations,
+                checkedAt: now
+            )
+        }
+
+        var evidence: [String] = []
+        if !snapshot.runningTunnelInterfaces.isEmpty {
+            evidence.append("活跃隧道接口：\(snapshot.runningTunnelInterfaces.joined(separator: ", "))")
+        }
+        let scopedOnly = snapshot.scopedProxyInterfaces.filter { !snapshot.runningTunnelInterfaces.contains($0) }
+        if !scopedOnly.isEmpty {
+            evidence.append("系统作用域隧道：\(scopedOnly.joined(separator: ", "))")
+        }
+        var sysProxies: [String] = []
+        if snapshot.httpProxyEnabled { sysProxies.append("HTTP") }
+        if snapshot.httpsProxyEnabled { sysProxies.append("HTTPS") }
+        if snapshot.socksProxyEnabled { sysProxies.append("SOCKS") }
+        if snapshot.pacEnabled { sysProxies.append("PAC") }
+        if !sysProxies.isEmpty {
+            evidence.append("系统全局代理已开启（\(sysProxies.joined(separator: "/"))）")
+        }
+
+        let allInterfaces = Array(Set(snapshot.runningTunnelInterfaces + snapshot.scopedProxyInterfaces)).sorted()
+        if !evidence.isEmpty {
+            return ExternalVPNReport(
+                state: .suspected,
+                interfaces: allInterfaces,
+                evidence: evidence,
+                limitations: limitations,
+                checkedAt: now
+            )
+        }
+
+        if !snapshot.scopedDictAvailable || !snapshot.ifaddrsAvailable {
+            return ExternalVPNReport(
+                state: .unknown,
+                interfaces: [],
+                evidence: ["部分系统网络接口信息不可用，无法完全排除外部 VPN"],
+                limitations: limitations,
+                checkedAt: now
+            )
+        }
+
+        return ExternalVPNReport(
+            state: .notDetected,
+            interfaces: [],
+            evidence: [],
+            limitations: limitations,
+            checkedAt: now
+        )
+    }
+
+    /// 谨慎检测外部系统 VPN / 全局代理冲突（严格区分未发现、疑似存在、信息不足）。
+    nonisolated static func detectExternalVPN() -> ExternalVPNReport {
+        evaluateExternalVPN(snapshot: currentSystemNetworkSnapshot())
+    }
+
+    /// 兼容旧调用的接口列表摘要（仅返回检测到的隧道接口名称）。
+    nonisolated static func activeSystemVPNInterfaces() -> [String] {
+        detectExternalVPN().interfaces
+    }
+
+    static func probeLocalPortReachable(port: Int = CoreManager.spacePort) async -> Bool {
+        await SpeedTester.tcpLatency(host: "127.0.0.1", port: port, timeout: 0.4) != nil
+    }
+
+    /// 分层检查当前空间的 7 项代理与网络健康状态（互不干扰，绝不影响其他空间）。
+    static func diagnoseLayeredHealth(
+        for space: Space,
+        dataStore: WKWebsiteDataStore,
+        coreAlive: Bool,
+        coreError: String?,
+        networkChanged: Bool
+    ) async -> LayeredProxyHealthReport {
+        let now = Date()
+        let vpnReport = detectExternalVPN()
+        let netItem = HealthCheckItemResult(
+            status: networkChanged ? .warning : .healthy,
+            detail: networkChanged ? "网络环境自上次校验后发生变化" : "网络环境稳定",
+            reason: networkChanged ? "建议重新验证节点与出口 IP" : nil,
+            checkedAt: now
+        )
+
+        let boundCount = dataStore.proxyConfigurations.count
+        let webKitItem: HealthCheckItemResult = {
+            if !space.proxyEnabled || space.proxy.kind == .none {
+                return HealthCheckItemResult(
+                    status: boundCount == 0 ? .warning : .error,
+                    detail: boundCount == 0 ? "空间离线，未绑定直连" : "代理已关闭但仍残留绑定",
+                    reason: boundCount == 0 ? "代理未启用，保持离线不直连" : "需要清理或重新绑定空间代理",
+                    checkedAt: now
+                )
+            }
+            if boundCount > 0 {
+                return HealthCheckItemResult(
+                    status: .healthy,
+                    detail: "独立数据仓库已绑定（\(boundCount) 条配置）",
+                    reason: nil,
+                    checkedAt: now
+                )
+            }
+            return HealthCheckItemResult(
+                status: .error,
+                detail: "WebKit 数据仓库代理绑定为空",
+                reason: "需要重新绑定独立 WKWebsiteDataStore 代理",
+                checkedAt: now
+            )
+        }()
+
+        guard space.proxyEnabled, space.proxy.kind != .none else {
+            let reason = space.proxy.kind == .none ? "未配置代理节点" : "空间代理开关已关闭"
+            let offlineItem = HealthCheckItemResult(status: .warning, detail: reason, reason: "当前空间保持离线（绝不直连）", checkedAt: now)
+            return LayeredProxyHealthReport(
+                coreRunning: offlineItem,
+                localPortReachable: offlineItem,
+                nodeReachable: offlineItem,
+                exitUsable: offlineItem,
+                webKitBound: webKitItem,
+                networkChanged: netItem,
+                externalVPN: vpnReport,
+                purityReport: nil,
+                checkedAt: now
+            )
+        }
+
+        let coreItem: HealthCheckItemResult
+        let portItem: HealthCheckItemResult
+        if space.proxy.kind == .local {
+            coreItem = HealthCheckItemResult(
+                status: coreAlive ? .healthy : .error,
+                detail: coreAlive ? "本地 Core 运行中" : "本地 Core 未运行或已中断",
+                reason: coreAlive ? nil : (coreError ?? "需要重启/恢复本地 Core"),
+                checkedAt: now
+            )
+            let portOK = await probeLocalPortReachable(port: CoreManager.spacePort)
+            portItem = HealthCheckItemResult(
+                status: portOK ? .healthy : .error,
+                detail: portOK ? "127.0.0.1:\(CoreManager.spacePort) 可达" : "127.0.0.1:\(CoreManager.spacePort) 无响应",
+                reason: portOK ? nil : "本地代理监听端口不可达",
+                checkedAt: now
+            )
+        } else {
+            coreItem = HealthCheckItemResult(
+                status: .healthy,
+                detail: "直连代理模式（无需本地 Core）",
+                reason: nil,
+                checkedAt: now
+            )
+            portItem = HealthCheckItemResult(
+                status: .healthy,
+                detail: "直连节点（无本地端口）",
+                reason: nil,
+                checkedAt: now
+            )
+        }
+
+        let nodeFailure = await healthCheckFailure(proxy: space.proxy, urlString: space.homepageURL)
+        let nodeItem = HealthCheckItemResult(
+            status: nodeFailure == nil ? .healthy : .error,
+            detail: nodeFailure == nil ? "节点可正常访问 \(space.ai.label)" : "节点连通失败",
+            reason: nodeFailure,
+            checkedAt: now
+        )
+
+        let purity = await checkIPPurity(proxy: space.proxy)
+        let exitItem: HealthCheckItemResult = {
+            if let blocked = purity.blockedReason {
+                return HealthCheckItemResult(
+                    status: .error,
+                    detail: "出口不可用或受限",
+                    reason: blocked,
+                    checkedAt: now
+                )
+            }
+            if let cc = purity.countryCode, !space.fingerprint.isCoherent(with: cc) {
+                return HealthCheckItemResult(
+                    status: .error,
+                    detail: "出口地区（\(cc)）与指纹时区不一致",
+                    reason: "存在跨区风控风险，已阻止加载",
+                    checkedAt: now
+                )
+            }
+            if !purity.riskWarnings.isEmpty {
+                return HealthCheckItemResult(
+                    status: .warning,
+                    detail: "\(purity.countryCode ?? "--") · \(purity.exitIP ?? "未知")（\(purity.purityScore)分）",
+                    reason: purity.riskWarnings.joined(separator: " / "),
+                    checkedAt: now
+                )
+            }
+            return HealthCheckItemResult(
+                status: .healthy,
+                detail: "\(purity.countryCode ?? "--") · \(purity.exitIP ?? "未知")（\(purity.purityScore)分）",
+                reason: nil,
+                checkedAt: now
+            )
+        }()
+
+        return LayeredProxyHealthReport(
+            coreRunning: coreItem,
+            localPortReachable: portItem,
+            nodeReachable: nodeItem,
+            exitUsable: exitItem,
+            webKitBound: webKitItem,
+            networkChanged: netItem,
+            externalVPN: vpnReport,
+            purityReport: purity,
+            checkedAt: now
+        )
     }
 
     static func checkIPPurity(proxy: ProxyConfig) async -> IPPurityReport {
@@ -561,13 +924,14 @@ enum ProxyManager {
     /// in this one HTTPS fetch. On failure the cached nodes stay in use.
     static func importSubscription(url: URL, name: String) async throws -> Subscription {
         guard url.scheme?.lowercased() == "https",
-              url.host != nil,
+              let originalHost = url.host?.lowercased(),
+              !originalHost.isEmpty,
               url.user == nil, url.password == nil else {
             throw ProxyError.insecureSubscriptionURL
         }
 
         // 订阅 URL 本身就是访问凭证。使用无 Cookie、无缓存的临时会话，
-        // 不继承 Safari 登录态，也不把订阅响应写入 URLCache。
+        // 由 URLSessionDownloadDelegate 在下载过程中限制实际写入字节数。
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false
@@ -577,9 +941,12 @@ enum ProxyManager {
         configuration.timeoutIntervalForResource = 35
         configuration.httpAdditionalHeaders = [
             "Accept": "text/plain, application/json, application/yaml, text/yaml, */*",
-            "User-Agent": "Kairo/0.5"
+            "User-Agent": "Kairo/0.7.6"
         ]
-        let redirectGuard = SubscriptionRedirectGuard(allowedHost: url.host ?? "")
+        let redirectGuard = SubscriptionRedirectGuard(
+            allowedHost: originalHost,
+            maximumBytes: Int64(maximumSubscriptionBytes)
+        )
         let session = URLSession(configuration: configuration,
                                  delegate: redirectGuard,
                                  delegateQueue: nil)
@@ -588,11 +955,15 @@ enum ProxyManager {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.cachePolicy = .reloadIgnoringLocalCacheData
+
         let temporaryFile: URL
         let response: URLResponse
         do {
             (temporaryFile, response) = try await session.download(for: request)
         } catch {
+            if redirectGuard.didRejectOversize {
+                throw ProxyError.subscriptionTooLarge
+            }
             if redirectGuard.didRejectRedirect {
                 throw ProxyError.subscriptionRedirectedInsecurely
             }
@@ -600,11 +971,12 @@ enum ProxyManager {
         }
         defer { try? FileManager.default.removeItem(at: temporaryFile) }
 
-        // 只允许同一 HTTPS 主机内重定向，避免订阅 token 被转发给第三方。
         guard !redirectGuard.didRejectRedirect,
+              !redirectGuard.didRejectOversize,
               let finalURL = response.url,
               finalURL.scheme?.lowercased() == "https",
-              finalURL.host?.lowercased() == url.host?.lowercased() else {
+              finalURL.host?.lowercased() == originalHost else {
+            if redirectGuard.didRejectOversize { throw ProxyError.subscriptionTooLarge }
             throw ProxyError.subscriptionRedirectedInsecurely
         }
         guard let http = response as? HTTPURLResponse else {
@@ -613,14 +985,16 @@ enum ProxyManager {
         guard (200...299).contains(http.statusCode) else {
             throw ProxyError.subscriptionHTTPStatus(http.statusCode)
         }
-        // 先检查临时文件大小，再读入内存，避免异常订阅一次性占满内存。
+        if response.expectedContentLength > Int64(maximumSubscriptionBytes) {
+            throw ProxyError.subscriptionTooLarge
+        }
+
+        // 下载委托在数据写入过程中执行硬限制；完成后再检查文件大小，
+        // 防御 Content-Length 不准确或委托回调时序差异。
         let attributes = try FileManager.default.attributesOfItem(atPath: temporaryFile.path)
         let fileSize = (attributes[.size] as? NSNumber)?.intValue ?? 0
-        guard fileSize > 0, fileSize <= 10 * 1024 * 1024 else {
-            throw fileSize == 0 ? ProxyError.subscriptionFetchFailed : ProxyError.subscriptionTooLarge
-        }
+        try validateSubscriptionPayloadSize(fileSize)
         let data = try Data(contentsOf: temporaryFile, options: .mappedIfSafe)
-
         let result = try parseSubscription(data, url: finalURL)
         return Subscription(id: UUID(), name: name, url: url, nodes: result.nodes,
                             lastUpdated: Date(), skipped: result.skipped)
