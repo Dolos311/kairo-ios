@@ -180,7 +180,7 @@ struct StorageCacheView: View {
                 .disabled(busyMessage != nil || (downloadsBytes + coreWorkingBytes == 0))
             }
 
-            Text("「清理全部网页缓存」仅清理图片、脚本与磁盘缓存，各空间的 Cookie 与 AI 登录态完整保留。")
+            Text("每个空间各自维护独立的 WebKit 网页缓存以确保零串号，长期使用 AI 网页会自然累计 100MB+ 磁盘缓存；「清理全部网页缓存」仅清理图片、脚本与磁盘缓存，Cookie 与 AI 登录态完整保留。")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }
@@ -355,6 +355,10 @@ struct StorageCacheView: View {
         try? fm.removeItem(at: dlDir)
         let libboxTmp = fm.temporaryDirectory.appendingPathComponent("Libbox", isDirectory: true)
         try? fm.removeItem(at: libboxTmp)
+        if let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+            let testDB = appSupport.appendingPathComponent("Libbox/Working/cache-test.db")
+            try? fm.removeItem(at: testDB)
+        }
         busyMessage = nil
         await refreshStats()
     }
