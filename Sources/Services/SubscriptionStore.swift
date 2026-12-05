@@ -39,11 +39,6 @@ final class SubscriptionStore: ObservableObject {
         subscriptions.flatMap { sub in sub.nodes.map { (sub, $0) } }
     }
 
-    /// 不走内核的节点：HTTP / SOCKS5，直接指过去。
-    var directNodes: [(subscription: Subscription, node: ProxyNode)] {
-        allNodes.filter { !$0.node.needsCore }
-    }
-
     /// 导入一个订阅链接。返回导进来的订阅（含跳过的节点，
     /// 界面上要把跳过的也写清楚，不能悄悄少了）。
     func importSubscription(urlString: String, name: String?) async throws -> Subscription {
