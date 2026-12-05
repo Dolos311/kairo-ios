@@ -265,24 +265,26 @@ struct MuseSpacesApp: App {
                         .task { await subscriptionStore.refreshAllIfNeeded() }
                 }
 
-                if faceIDLock && !lockController.isUnlocked {
-                    LockOverlayView(
-                        errorMessage: lockController.lockErrorMessage,
-                        isAuthenticating: lockController.isAuthenticating,
-                        failedAttempts: lockController.failedAttempts,
-                        onUnlock: {
-                            Task { await lockController.authenticate(faceIDLockEnabled: faceIDLock) }
-                        }
-                    )
-                    .transition(.opacity)
-                } else if faceIDLock && scenePhase != .active {
+                if faceIDLock && (!lockController.isUnlocked || scenePhase != .active) {
                     Rectangle()
                         .fill(.ultraThinMaterial)
                         .ignoresSafeArea()
                         .overlay {
-                            Image(systemName: "lock.shield.fill")
-                                .font(.system(size: 44, weight: .medium))
-                                .foregroundStyle(.secondary)
+                            if !lockController.isUnlocked,
+                               !lockController.isAuthenticating,
+                               let err = lockController.lockErrorMessage {
+                                VStack(spacing: 10) {
+                                    Text(err)
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                        .multilineTextAlignment(.center)
+                                    Button("使用面容 ID 解锁") {
+                                        Task { await lockController.authenticate(faceIDLockEnabled: faceIDLock) }
+                                    }
+                                    .buttonStyle(.glassProminent)
+                                }
+                                .padding(.horizontal, 24)
+                            }
                         }
                         .transition(.opacity)
                 }
@@ -312,50 +314,6 @@ struct MuseSpacesApp: App {
                 }
                 lockController.handleScenePhase(newPhase, faceIDLockEnabled: faceIDLock)
             }
-        }
-    }
-}
-
-private struct LockOverlayView: View {
-    let errorMessage: String?
-    let isAuthenticating: Bool
-    let failedAttempts: Int
-    let onUnlock: () -> Void
-
-    var body: some View {
-        ZStack {
-            Rectangle()
-                .fill(.ultraThinMaterial)
-                .ignoresSafeArea()
-            VStack(spacing: 16) {
-                Image(systemName: "faceid")
-                    .font(.system(size: 44, weight: .medium))
-                Text("Kairo 已锁定")
-                    .font(.headline)
-                if let errorMessage {
-                    Text(errorMessage)
-                        .font(.footnote)
-                        .foregroundStyle(.red)
-                        .multilineTextAlignment(.center)
-                }
-                if failedAttempts > 1 {
-                    Text("连续验证失败 \(failedAttempts) 次")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                Button(action: onUnlock) {
-                    if isAuthenticating {
-                        ProgressView()
-                    } else {
-                        Text("使用面容 ID 解锁")
-                    }
-                }
-                .buttonStyle(.glassProminent)
-                .disabled(isAuthenticating)
-            }
-            .padding(28)
-            .frame(maxWidth: 320)
-            .liquidGlassBar()
         }
     }
 }
