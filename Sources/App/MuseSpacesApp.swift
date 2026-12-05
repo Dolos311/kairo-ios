@@ -274,6 +274,16 @@ struct MuseSpacesApp: App {
                         }
                     )
                     .transition(.opacity)
+                } else if faceIDLock && scenePhase != .active {
+                    Rectangle()
+                        .fill(.ultraThinMaterial)
+                        .ignoresSafeArea()
+                        .overlay {
+                            Image(systemName: "lock.shield.fill")
+                                .font(.system(size: 44, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
+                        .transition(.opacity)
                 }
             }
             .onAppear {
