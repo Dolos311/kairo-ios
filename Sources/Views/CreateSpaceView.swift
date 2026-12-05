@@ -491,7 +491,10 @@ struct CreateSpaceView: View {
         if !text.contains("://") { text = "https://" + text }
         guard let url = URL(string: text),
               url.scheme?.lowercased() == "https",
-              url.host?.isEmpty == false else {
+              let host = url.host?.lowercased(), !host.isEmpty,
+              host != "localhost", !host.hasSuffix(".localhost"),
+              host != "127.0.0.1", host != "0.0.0.0", host != "::1",
+              !host.hasPrefix("169.254.") else {
             return nil
         }
         return url.absoluteString
