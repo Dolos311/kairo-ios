@@ -10,9 +10,11 @@ enum WebViewFactory {
     static func makeWebView(for space: Space) -> WKWebView {
         CrashTrace.log("WebViewFactory.makeWebView store")
         let dataStore = WKWebsiteDataStore(forIdentifier: space.dataStoreID)
-        if let configs = try? ProxyManager.proxyConfigurations(for: space.proxy) {
+        if space.proxyEnabled, let configs = try? ProxyManager.proxyConfigurations(for: space.proxy) {
             CrashTrace.log("WebViewFactory.makeWebView proxyAssign")
             dataStore.proxyConfigurations = configs
+        } else {
+            dataStore.proxyConfigurations = []
         }
         CrashTrace.log("WebViewFactory.makeWebView config")
         let config = WKWebViewConfiguration()
@@ -126,7 +128,7 @@ enum WebViewFactory {
             injectionTime: .atDocumentStart, forMainFrameOnly: false))
     }
 
-    /// 强化 HTTPS 防护脚本（v0.7.3）：
+    /// 强化 HTTPS 防护脚本（v0.7.4）：
     /// 1. 注入 CSP `upgrade-insecure-requests`，提示 WebKit 自动升级页面内图片、样式、脚本等明文子资源；
     /// 2. 拦截 `fetch`、`XMLHttpRequest`、`WebSocket` 与 `navigator.sendBeacon` 的明文 `http://` / `ws://`（排除 `localhost` / `127.0.0.1` / `[::1]`），升级为 `https://` / `wss://`；
     /// 3. 对动态插入或修改的 `img` / `script` / `link` / `iframe` / `video` / `audio` / `source` / `form` 升级 `src` / `href` / `action`。
