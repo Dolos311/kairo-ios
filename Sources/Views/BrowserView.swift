@@ -67,7 +67,10 @@ final class BrowserState: ObservableObject {
         guard let url = URL(string: text),
               let scheme = url.scheme?.lowercased(),
               (scheme == "https" || scheme == "http"),
-              url.host?.isEmpty == false,
+              let host = url.host?.lowercased(), !host.isEmpty,
+              host != "localhost", !host.hasSuffix(".localhost"),
+              host != "127.0.0.1", host != "0.0.0.0", host != "::1",
+              !host.hasPrefix("169.254."),
               let webView else { return }
         urlString = url.absoluteString
         var req = URLRequest(url: url)
@@ -549,7 +552,11 @@ struct MuseWebView: UIViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
         /// 支持 OAuth / 第三方登录弹窗（window.open / target="_blank"），在当前空间内加载并受导航守卫约束。
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-            if navigationAction.targetFrame == nil, let url = navigationAction.request.url {
+            if navigationAction.targetFrame == nil,
+               let url = navigationAction.request.url,
+               let scheme = url.scheme?.lowercased(),
+               (scheme == "https" || scheme == "http"),
+               url.host?.isEmpty == false {
                 if let other = AIProvider.otherAI(for: url, current: space.ai, customHost: space.customHost) {
                     Task { @MainActor in state.blockedAI = other.label }
                 } else {
@@ -778,8 +785,13 @@ struct MuseWebView: UIViewRepresentable {
         private var activeDownloads: [ObjectIdentifier: URL] = [:]
 
         func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String) async -> URL? {
-            let safeName = (suggestedFilename.isEmpty ? "download" : suggestedFilename)
+            let rawName = suggestedFilename.isEmpty ? "download" : suggestedFilename
+            let safeName = rawName
+                .replacingOccurrences(of: "\\", with: "_")
                 .replacingOccurrences(of: "/", with: "_")
+                .replacingOccurrences(of: ":", with: "_")
+                .replacingOccurrences(of: "\0", with: "_")
+                .replacingOccurrences(of: "..", with: "_")
             let dir = FileManager.default.temporaryDirectory.appendingPathComponent("KairoDownloads", isDirectory: true).appendingPathComponent(String(space.id.uuidString.prefix(8)), isDirectory: true)
             // 清理超过 1 小时的历史下载临时文件，避免敏感导出文件长期滞留沙盒 tmp
             if let existing = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey]) {
@@ -789,7 +801,21 @@ struct MuseWebView: UIViewRepresentable {
                     if mod < cutoff { try? FileManager.default.removeItem(at: item) }
                 }
             }
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            do {
+                try FileManager.default.createDirectory(
+                    at: dir,
+                    withIntermediateDirectories: true,
+                    attributes: [.protectionKey: FileProtectionType.complete]
+                )
+                try FileManager.default.setAttributes(
+                    [.protectionKey: FileProtectionType.complete],
+                    ofItemAtPath: dir.path
+                )
+                try SecureFileStore.protectTransientFile(dir)
+            } catch {
+                Task { @MainActor in state.sessionIssue = "下载目录无法启用文件保护，已取消下载。" }
+                return nil
+            }
             let dest = dir.appendingPathComponent("\(UUID().uuidString.prefix(6))-\(safeName)")
             activeDownloads[ObjectIdentifier(download)] = dest
             return dest
@@ -798,6 +824,7 @@ struct MuseWebView: UIViewRepresentable {
         func downloadDidFinish(_ download: WKDownload) {
             let key = ObjectIdentifier(download)
             guard let fileURL = activeDownloads.removeValue(forKey: key) else { return }
+            try? SecureFileStore.protectTransientFile(fileURL)
             Task { @MainActor in
                 presentShareSheet(for: fileURL)
             }
