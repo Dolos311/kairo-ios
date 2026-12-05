@@ -33,9 +33,9 @@ struct SettingsView: View {
                         Label("缓存管理", systemImage: "internaldrive")
                     }
                     NavigationLink {
-                        SecuritySettingsView()
+                        SentinelView()
                     } label: {
-                        Label("安全与备份", systemImage: "lock.shield")
+                        Label("安全中心（Sentinel）", systemImage: "lock.shield")
                     }
                 }
 
@@ -52,7 +52,7 @@ struct SettingsView: View {
 
                 Section("关于") {
                     Button("致谢与参考项目") { showCredits = true }
-                    Text("Kairo v0.7.7")
+                    Text("Kairo v0.8.0-beta")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
@@ -70,91 +70,8 @@ struct SettingsView: View {
     }
 }
 
-/// 安全设置子页面：应用锁（Fail-Closed）、HTTPS 强制升级、轻量追踪器拦截与隔离策略说明。
-private struct SecuritySettingsView: View {
-    @EnvironmentObject private var lockController: AppLockController
-    @AppStorage("faceIDLock") private var faceIDLock = false
-    @AppStorage("httpsOnly") private var httpsOnly = true
-    @State private var blockerEnabled = ContentBlocker.isEnabled
-    @State private var statusBanner: String?
-
-    var body: some View {
-        List {
-            Section("应用访问保护") {
-                Toggle("面容 ID / 设备密码锁定", isOn: Binding(
-                    get: { faceIDLock },
-                    set: { enabled in
-                        if enabled {
-                            let cap = lockController.capabilityStatus()
-                            guard cap.biometryAvailable || cap.devicePasscodeAvailable else {
-                                faceIDLock = false
-                                statusBanner = "当前设备未启用面容 ID 或设备密码，无法开启应用锁。"
-                                return
-                            }
-                            faceIDLock = true
-                            lockController.syncLockPreference(true)
-                            Task {
-                                let res = await lockController.verifyIdentityNow(reason: "验证身份以开启 Kairo 应用锁")
-                                if !res.success {
-                                    faceIDLock = false
-                                    lockController.syncLockPreference(false)
-                                    statusBanner = res.message ?? "身份验证未通过，未开启应用锁。"
-                                } else {
-                                    statusBanner = "已开启应用锁（\(cap.detail)）"
-                                }
-                            }
-                        } else {
-                            faceIDLock = false
-                            lockController.syncLockPreference(false)
-                            statusBanner = "已关闭应用锁"
-                        }
-                    }
-                ))
-                Text("开启后采用 Fail-Closed 策略：后台切回自动重新锁定；若设备生物识别不可用或验证失败/取消，均保持锁定并支持设备密码回退，绝不自动放行。")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
-
-            Section("传输与防追踪") {
-                Toggle("强制防 HTTP 降级与子资源升级", isOn: $httpsOnly)
-                Text("覆盖主框架 http:// 跳转、fetch / XHR / WebSocket / sendBeacon 与动态 DOM 子资源升级（排除 localhost / 127.0.0.1）；WebKit 预解析器在脚本执行前发起的极早期标签请求受系统公开 API 限制无法拦截。")
-                    .font(.caption).foregroundStyle(.secondary)
-                Toggle("启用轻量追踪器拦截（默认关闭）", isOn: $blockerEnabled)
-                    .onChange(of: blockerEnabled) { _, newValue in
-                        ContentBlocker.isEnabled = newValue
-                        Task {
-                            await ContentBlocker.prepare()
-                            statusBanner = newValue
-                                ? "内容拦截已开启（\(ContentBlocker.activeRuleCount) 条规则，已自动排除 AI/登录域）"
-                                : "内容拦截已关闭"
-                        }
-                    }
-                if let statusBanner {
-                    Text(statusBanner)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            Section("诊断与配置备份") {
-                NavigationLink {
-                    DiagnosticsBackupView()
-                } label: {
-                    Label("诊断日志与空间配置备份", systemImage: "stethoscope")
-                }
-            }
-
-            Section("隔离边界说明") {
-                Text("无代理或 IP 校验不通过时默认强制断网（绝不直连）；代理节点默认严格校验证书；浏览器语言固定英文 en-US，时区按代理国家生成。")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
-        }
-        .navigationTitle("安全与备份")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
 /// 诊断与配置备份子页面：导出已深度脱敏的切换诊断报告与空间可迁移配置备份。
-private struct DiagnosticsBackupView: View {
+struct DiagnosticsBackupView: View {
     @EnvironmentObject private var store: SpaceStore
     @State private var statusBanner: String?
 
@@ -170,6 +87,9 @@ private struct DiagnosticsBackupView: View {
             }
 
             Section("配置备份") {
+                Text(SecureFileStore.keychainPostureNote)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 Button("复制空间配置加密前 JSON 备份") {
                     do {
                         let data = try SpaceBackupService.exportJSON(spaces: store.spaces)
