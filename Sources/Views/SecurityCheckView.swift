@@ -14,8 +14,6 @@ struct SecurityCheckView: View {
     @EnvironmentObject private var subscriptionStore: SubscriptionStore
     @EnvironmentObject private var speedTestStore: SpeedTestStore
     @EnvironmentObject private var browserState: BrowserState
-    @EnvironmentObject private var lockController: AppLockController
-    @AppStorage("faceIDLock") private var faceIDLock = false
 
     @State private var loading = true
     @State private var switchingNode = false
@@ -24,7 +22,6 @@ struct SecurityCheckView: View {
     @State private var report: ProxyManager.IPPurityReport?
     @State private var layeredHealth: ProxyManager.LayeredProxyHealthReport?
     @State private var vpnReport: ProxyManager.ExternalVPNReport = ProxyManager.detectExternalVPN()
-    @State private var authStatus: AuthCapabilityStatus?
     @State private var lastCheckedAt: Date?
     @State private var runtimeSelfCheck: String?
 
@@ -256,7 +253,7 @@ struct SecurityCheckView: View {
                     .padding(.vertical, 12)
             }
             .background(Color(.systemGroupedBackground))
-            .navigationTitle("7 项安全与网络体检")
+            .navigationTitle("6 项安全与网络体检")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -270,7 +267,7 @@ struct SecurityCheckView: View {
             }
         } label: {
             HStack(spacing: 12) {
-                Label("安全与网络体检（7 项）", systemImage: "checklist")
+                Label("安全与网络体检（6 项）", systemImage: "checklist")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
                 Spacer()
@@ -293,7 +290,6 @@ struct SecurityCheckView: View {
     private var diagnosticsSummaryBadge: String {
         if loading { return "检测中…" }
         let statuses: [ProxyManager.HealthItemStatus] = [
-            authItemStatus,
             vpnItemStatus,
             layeredHealth?.coreRunning.status ?? .unknown,
             layeredHealth?.nodeReachable.status ?? .unknown,
@@ -331,44 +327,9 @@ struct SecurityCheckView: View {
 
             Divider()
 
-            // 1. Face ID / 设备认证状态
+            // 1. 外部系统 VPN 检测
             diagnosticRow(
-                title: "1. Face ID / 设备认证",
-                status: authItemStatus,
-                detail: authItemDetail,
-                reason: authStatus?.biometryAvailable == false ? "将仅在不可用/未录入/锁定时回退设备密码" : nil,
-                timestamp: lastCheckedAt
-            ) {
-                if !faceIDLock {
-                    Button("开启应用锁") {
-                        faceIDLock = true
-                        lockController.syncLockPreference(true)
-                        Task { await runCheck() }
-                    }
-                    .font(.caption.weight(.medium))
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                } else {
-                    Button("测试 Face ID") {
-                        Task {
-                            let res = await lockController.verifyIdentityNow()
-                            if !res.success {
-                                switchError = res.message ?? "Face ID 验证未通过"
-                            }
-                            await runCheck()
-                        }
-                    }
-                    .font(.caption.weight(.medium))
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                }
-            }
-
-            Divider()
-
-            // 2. 外部系统 VPN 检测
-            diagnosticRow(
-                title: "2. 外部系统 VPN 检测",
+                title: "1. 外部系统 VPN 检测",
                 status: vpnItemStatus,
                 detail: vpnReport.state.rawValue,
                 reason: vpnReport.evidence.isEmpty ? vpnReport.limitations.first : vpnReport.evidence.joined(separator: "；"),
@@ -389,9 +350,9 @@ struct SecurityCheckView: View {
 
             Divider()
 
-            // 3. 本地 Core 状态
+            // 2. 本地 Core 状态
             diagnosticRow(
-                title: "3. 本地 Core 状态",
+                title: "2. 本地 Core 状态",
                 status: layeredHealth?.coreRunning.status ?? (loading ? .unknown : .warning),
                 detail: layeredHealth?.coreRunning.detail ?? (loading ? "正在检查…" : "等待检测"),
                 reason: layeredHealth?.coreRunning.reason,
@@ -404,9 +365,9 @@ struct SecurityCheckView: View {
 
             Divider()
 
-            // 4. 代理节点连接状态
+            // 3. 代理节点连接状态
             diagnosticRow(
-                title: "4. 代理节点连接",
+                title: "3. 代理节点连接",
                 status: layeredHealth?.nodeReachable.status ?? (loading ? .unknown : .warning),
                 detail: layeredHealth?.nodeReachable.detail ?? (loading ? "正在探测…" : "等待检测"),
                 reason: layeredHealth?.nodeReachable.reason,
@@ -424,9 +385,9 @@ struct SecurityCheckView: View {
 
             Divider()
 
-            // 5. 代理出口状态
+            // 4. 代理出口状态
             diagnosticRow(
-                title: "5. 代理出口状态",
+                title: "4. 代理出口状态",
                 status: layeredHealth?.exitUsable.status ?? (loading ? .unknown : .warning),
                 detail: layeredHealth?.exitUsable.detail ?? (loading ? "正在校验…" : "等待检测"),
                 reason: layeredHealth?.exitUsable.reason,
@@ -437,9 +398,9 @@ struct SecurityCheckView: View {
 
             Divider()
 
-            // 6. WebKit 代理绑定状态
+            // 5. WebKit 代理绑定状态
             diagnosticRow(
-                title: "6. WebKit 代理绑定",
+                title: "5. WebKit 代理绑定",
                 status: layeredHealth?.webKitBound.status ?? (loading ? .unknown : .warning),
                 detail: layeredHealth?.webKitBound.detail ?? (loading ? "正在检查…" : "等待检测"),
                 reason: layeredHealth?.webKitBound.reason,
@@ -452,9 +413,9 @@ struct SecurityCheckView: View {
 
             Divider()
 
-            // 7. 当前空间配置状态
+            // 6. 当前空间配置状态
             diagnosticRow(
-                title: "7. 当前空间配置",
+                title: "6. 当前空间配置",
                 status: spaceConfigStatus,
                 detail: spaceConfigDetail,
                 reason: spaceConfigReason,
@@ -524,19 +485,6 @@ struct SecurityCheckView: View {
                     .foregroundStyle(status == .error ? .red : .secondary)
             }
         }
-    }
-
-    private var authItemStatus: ProxyManager.HealthItemStatus {
-        guard let authStatus else { return .unknown }
-        if !authStatus.biometryAvailable && !authStatus.devicePasscodeAvailable { return .error }
-        if !faceIDLock { return .warning }
-        return authStatus.biometryAvailable ? .healthy : .warning
-    }
-
-    private var authItemDetail: String {
-        let lockState = faceIDLock ? "应用锁已开启" : "应用锁未开启"
-        guard let authStatus else { return "\(lockState) · 正在检测认证能力" }
-        return "\(lockState) · \(authStatus.detail)"
     }
 
     private var vpnItemStatus: ProxyManager.HealthItemStatus {
@@ -875,7 +823,6 @@ struct SecurityCheckView: View {
 
     private func runCheck() async {
         loading = true
-        authStatus = lockController.capabilityStatus()
         vpnReport = ProxyManager.detectExternalVPN()
         await ContentBlocker.prepare()
 
