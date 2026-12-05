@@ -29,8 +29,10 @@ struct SpacesView: View {
                 .buttonStyle(.plain)
             }
             .onDelete { offsets in
-                for index in offsets {
-                    let target = store.spaces[index]
+                let targets = offsets.compactMap { idx in
+                    store.spaces.indices.contains(idx) ? store.spaces[idx] : nil
+                }
+                for target in targets {
                     store.deleteSpace(target)
                 }
             }
