@@ -17,18 +17,21 @@ final class SubscriptionStore: ObservableObject {
     @Published private(set) var subscriptions: [Subscription] = []
     @Published private(set) var persistenceError: String?
     private var persistenceLocked = false
+    private var inFlightImports: [String: Task<Subscription, Error>] = [:]
 
     private let fileURL: URL
+    private let legacyFileURL: URL?
     private let writeHandler: (Data, URL) throws -> Void
     private let readHandler: (URL) throws -> Data?
 
     init(
         fileURL: URL? = nil,
+        legacyFileURL: URL? = nil,
         writeHandler: @escaping (Data, URL) throws -> Void = { data, url in try SecureFileStore.write(data, to: url) },
         readHandler: @escaping (URL) throws -> Data? = { url in try SecureFileStore.read(from: url) }
     ) {
-        self.fileURL = fileURL ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("subscriptions.json")
+        self.fileURL = fileURL ?? SecureFileStore.protectedConfigURL(filename: "subscriptions.json")
+        self.legacyFileURL = legacyFileURL ?? (fileURL == nil ? SecureFileStore.legacyConfigURL(filename: "subscriptions.json") : nil)
         self.writeHandler = writeHandler
         self.readHandler = readHandler
         load()
@@ -43,24 +46,35 @@ final class SubscriptionStore: ObservableObject {
     /// 界面上要把跳过的也写清楚，不能悄悄少了）。
     func importSubscription(urlString: String, name: String?) async throws -> Subscription {
         guard let url = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)),
-              url.scheme == "https" else {
+              url.scheme?.lowercased() == "https",
+              url.host?.isEmpty == false else {
             throw ProxyManager.ProxyError.insecureSubscriptionURL
         }
-        var sub = try await ProxyManager.importSubscription(url: url, name: name ?? url.host ?? "订阅")
-        let backup = subscriptions
-        if let index = subscriptions.firstIndex(where: { $0.url == url }) {
-            sub.id = subscriptions[index].id
-            subscriptions[index] = sub
-        } else {
-            subscriptions.append(sub)
+        let key = url.absoluteString
+        if let existingTask = inFlightImports[key] {
+            return try await existingTask.value
         }
-        do {
-            try saveOrThrow()
-            return sub
-        } catch {
-            subscriptions = backup
-            throw error
+        let task = Task { @MainActor [weak self] () throws -> Subscription in
+            guard let self else { throw ProxyManager.ProxyError.subscriptionFetchFailed }
+            defer { self.inFlightImports.removeValue(forKey: key) }
+            var sub = try await ProxyManager.importSubscription(url: url, name: name ?? url.host ?? "订阅")
+            let backup = self.subscriptions
+            if let index = self.subscriptions.firstIndex(where: { $0.url == url }) {
+                sub.id = self.subscriptions[index].id
+                self.subscriptions[index] = sub
+            } else {
+                self.subscriptions.append(sub)
+            }
+            do {
+                try self.saveOrThrow()
+                return sub
+            } catch {
+                self.subscriptions = backup
+                throw error
+            }
         }
+        inFlightImports[key] = task
+        return try await task.value
     }
 
     func deleteSubscription(_ subscription: Subscription) {
@@ -126,8 +140,13 @@ final class SubscriptionStore: ObservableObject {
 
     private func load() {
         do {
-            guard let data = try readHandler(fileURL) else { return }
-            subscriptions = try JSONDecoder().decode([Subscription].self, from: data)
+            guard let result = try SecureFileStore.loadWithRecovery(
+                primaryURL: fileURL,
+                legacyURL: legacyFileURL,
+                readHandler: readHandler,
+                writeHandler: writeHandler
+            ) as SecureFileStore.RecoveryResult<[Subscription]>? else { return }
+            subscriptions = result.value
             if !SecureFileStore.isEncrypted(fileURL) { save() }
         } catch {
             persistenceLocked = true
