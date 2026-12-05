@@ -155,13 +155,17 @@ enum SubscriptionParser {
         let payload = String(link.dropFirst("vmess://".count))
         guard let data = decodeBase64(payload),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let host = json["add"] as? String,
-              let port = intValue(json["port"]) else { return nil }
+              let host = (json["add"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              isValidHost(host),
+              let port = intValue(json["port"]),
+              isValidPort(port),
+              let uuid = (json["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !uuid.isEmpty else { return nil }
         var node = baseNode(label: json["ps"] as? String ?? host, host: host, port: port)
         node.proto = "vmess"
         node.kind = .local
         node.needsCore = true
-        node.uuid = json["id"] as? String
+        node.uuid = uuid
         node.tls = (json["tls"] as? String) == "tls"
         node.network = (json["net"] as? String ?? "tcp").lowercased()
         node.wsPath = json["path"] as? String
@@ -177,7 +181,9 @@ enum SubscriptionParser {
 
     private static func parseVLESS(_ link: String) -> ProxyNode? {
         guard let c = URLComponents(string: link),
-              let uuid = c.user, let host = c.host, let port = c.port else { return nil }
+              let uuid = c.user?.trimmingCharacters(in: .whitespacesAndNewlines), !uuid.isEmpty,
+              let host = c.host?.trimmingCharacters(in: .whitespacesAndNewlines), isValidHost(host),
+              let port = c.port, isValidPort(port) else { return nil }
         var node = baseNode(label: c.fragment?.removingPercentEncoding ?? host, host: host, port: port)
         node.proto = "vless"
         node.kind = .local
@@ -212,7 +218,9 @@ enum SubscriptionParser {
 
     private static func parseTrojan(_ link: String) -> ProxyNode? {
         guard let c = URLComponents(string: link),
-              let password = c.user, let host = c.host, let port = c.port else { return nil }
+              let password = c.user, !password.isEmpty,
+              let host = c.host?.trimmingCharacters(in: .whitespacesAndNewlines), isValidHost(host),
+              let port = c.port, isValidPort(port) else { return nil }
         var node = baseNode(label: c.fragment?.removingPercentEncoding ?? host, host: host, port: port)
         node.proto = "trojan"
         node.kind = .local
@@ -248,9 +256,17 @@ enum SubscriptionParser {
         rest = rest.components(separatedBy: "?").first ?? ""
         guard let at = rest.lastIndex(of: "@") else { return nil }
         let password = String(rest[..<at]).removingPercentEncoding ?? String(rest[..<at])
+        guard !password.isEmpty else { return nil }
         let hostPort = String(rest[rest.index(after: at)...])
-        let (host, port) = splitHostPort(hostPort) ?? (hostPort, 443)
-        guard !host.isEmpty else { return nil }
+        let (host, port): (String, Int)
+        if let parsed = splitHostPort(hostPort) {
+            (host, port) = parsed
+        } else {
+            let cleanHost = hostPort.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanHost.contains(":"), isValidHost(cleanHost) else { return nil }
+            (host, port) = (cleanHost, 443)
+        }
+        guard isValidHost(host), isValidPort(port) else { return nil }
         var node = baseNode(label: label ?? host, host: host, port: port)
         node.proto = "anytls"
         node.kind = .local
@@ -308,6 +324,7 @@ enum SubscriptionParser {
             password = String(decoded[decoded.index(after: colon)..<at])
             host = h; port = p
         }
+        guard !password.isEmpty, isValidHost(host), isValidPort(port) else { return nil }
         var node = baseNode(label: name ?? host, host: host, port: port)
         node.proto = "ss"
         node.kind = .local
@@ -320,7 +337,8 @@ enum SubscriptionParser {
 
     private static func parseSOCKS(_ link: String) -> ProxyNode? {
         guard let c = URLComponents(string: link),
-              let host = c.host, let port = c.port else { return nil }
+              let host = c.host?.trimmingCharacters(in: .whitespacesAndNewlines), isValidHost(host),
+              let port = c.port, isValidPort(port) else { return nil }
         var node = baseNode(label: c.fragment?.removingPercentEncoding ?? host, host: host, port: port)
         node.proto = "socks5"
         node.kind = .socks5
@@ -340,12 +358,14 @@ enum SubscriptionParser {
         func flush() {
             guard let name = current["name"],
                   let type = current["type"],
-                  let host = current["server"],
+                  let host = current["server"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  isValidHost(host),
                   let portStr = current["port"],
-                  let port = Int(portStr) else {
+                  let port = Int(portStr),
+                  isValidPort(port) else {
                 if current["name"] != nil || current["type"] != nil {
                     skipped.append(SkippedNode(label: current["name"] ?? "未知节点",
-                                               reason: "缺少 server / port，解析失败"))
+                                               reason: "缺少或无效 server / port，解析失败"))
                 }
                 return
             }
@@ -392,38 +412,52 @@ enum SubscriptionParser {
                 node.kind = .socks5; node.needsCore = false
                 node.username = current["username"]; node.password = current["password"]
             case "vmess":
+                guard let uuid = current["uuid"]?.trimmingCharacters(in: .whitespacesAndNewlines), !uuid.isEmpty else {
+                    skipped.append(SkippedNode(label: name, reason: "缺少 uuid"))
+                    return
+                }
                 node.kind = .local; node.needsCore = true
-                node.uuid = current["uuid"]
+                node.uuid = uuid
                 node.tls = current["tls"] == "true"
             case "vless":
+                guard let uuid = current["uuid"]?.trimmingCharacters(in: .whitespacesAndNewlines), !uuid.isEmpty else {
+                    skipped.append(SkippedNode(label: name, reason: "缺少 uuid"))
+                    return
+                }
                 node.kind = .local; node.needsCore = true
-                node.uuid = current["uuid"]
+                node.uuid = uuid
                 node.tls = current["tls"] == "true"
                 // Reality：块式里 reality-opts: 的子键落成平铺的
                 // current["public-key"] / current["short-id"]；
                 // 流式里 parseFlowMap 已经把嵌套的抠出来了。
                 // client-fingerprint 两种写法都是平铺键。
-                // 没这几个字段就是普通 TLS，不影响。
-                // 面板有的写 snake_case（public_key / short_id /
-                // client_fingerprint），kebab-case 优先，snake_case 兜底——
-                // 只认 kebab-case 时，那种订阅的 Reality 参数全丢，
-                // 节点会被当成普通 TLS 去握 Reality 服务器，直接超时
-                // （2026-12-03 诊断：和版本号关的症状一模一样）。
                 node.realityPublicKey = current["public-key"] ?? current["public_key"]
                 node.realityShortID = current["short-id"] ?? current["short_id"]
                 node.utlsFingerprint = current["client-fingerprint"] ?? current["client_fingerprint"]
             case "trojan":
+                guard let pw = current["password"], !pw.isEmpty else {
+                    skipped.append(SkippedNode(label: name, reason: "缺少 password"))
+                    return
+                }
                 node.kind = .local; node.needsCore = true
-                node.password = current["password"]
+                node.password = pw
                 node.tls = true
             case "ss":
+                guard let pw = current["password"], !pw.isEmpty else {
+                    skipped.append(SkippedNode(label: name, reason: "缺少 password"))
+                    return
+                }
                 node.kind = .local; node.needsCore = true
-                node.username = current["cipher"]; node.password = current["password"]
+                node.username = current["cipher"]; node.password = pw
             case "anytls":
                 // AnyTLS：TLS 代理协议（anytls/anytls-go），
                 // sing-box 1.11+ 原生出站，不用额外编译参数。
+                guard let pw = current["password"], !pw.isEmpty else {
+                    skipped.append(SkippedNode(label: name, reason: "缺少 password"))
+                    return
+                }
                 node.kind = .local; node.needsCore = true
-                node.password = current["password"]
+                node.password = pw
                 node.tls = true
             default:
                 skipped.append(SkippedNode(label: name, reason: "暂不支持 \(type) 协议"))
@@ -531,9 +565,14 @@ enum SubscriptionParser {
         var skipped: [SkippedNode] = []
         for out in outbounds {
             guard let type = out["type"] as? String,
-                  let host = out["server"] as? String,
+                  let rawHost = out["server"] as? String,
                   let port = intValue(out["server_port"]) else { continue }
+            let host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines)
             let label = out["tag"] as? String ?? host
+            guard isValidHost(host), isValidPort(port) else {
+                skipped.append(SkippedNode(label: label, reason: "无效 server / server_port"))
+                continue
+            }
             var node = baseNode(label: label, host: host, port: port)
             node.proto = type
             // 传输细节（v0.3 内核用）：transport / tls / flow / security。
@@ -589,25 +628,45 @@ enum SubscriptionParser {
                 node.username = out["username"] as? String
                 node.password = out["password"] as? String
             case "vmess":
+                guard let uuid = (out["uuid"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !uuid.isEmpty else {
+                    skipped.append(SkippedNode(label: label, reason: "缺少 uuid"))
+                    continue
+                }
                 node.kind = .local; node.needsCore = true
-                node.uuid = out["uuid"] as? String
+                node.uuid = uuid
                 node.tls = (out["tls"] as? [String: Any])?["enabled"] as? Bool ?? false
             case "vless":
+                guard let uuid = (out["uuid"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !uuid.isEmpty else {
+                    skipped.append(SkippedNode(label: label, reason: "缺少 uuid"))
+                    continue
+                }
                 node.kind = .local; node.needsCore = true
-                node.uuid = out["uuid"] as? String
+                node.uuid = uuid
                 node.tls = (out["tls"] as? [String: Any])?["enabled"] as? Bool ?? false
             case "trojan":
+                guard let pw = out["password"] as? String, !pw.isEmpty else {
+                    skipped.append(SkippedNode(label: label, reason: "缺少 password"))
+                    continue
+                }
                 node.kind = .local; node.needsCore = true
-                node.password = out["password"] as? String
+                node.password = pw
                 node.tls = true
             case "shadowsocks":
+                guard let pw = out["password"] as? String, !pw.isEmpty else {
+                    skipped.append(SkippedNode(label: label, reason: "缺少 password"))
+                    continue
+                }
                 node.kind = .local; node.needsCore = true
                 node.username = out["method"] as? String
                 node.cipher = out["method"] as? String
-                node.password = out["password"] as? String
+                node.password = pw
             case "anytls":
+                guard let pw = out["password"] as? String, !pw.isEmpty else {
+                    skipped.append(SkippedNode(label: label, reason: "缺少 password"))
+                    continue
+                }
                 node.kind = .local; node.needsCore = true
-                node.password = out["password"] as? String
+                node.password = pw
                 node.tls = true
             default:
                 skipped.append(SkippedNode(label: label, reason: "暂不支持 \(type) 协议"))
@@ -671,19 +730,36 @@ enum SubscriptionParser {
         return (key, value)
     }
 
+    private static func isValidHost(_ host: String) -> Bool {
+        let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
+            return false
+        }
+        return true
+    }
+
+    private static func isValidPort(_ port: Int) -> Bool {
+        (1...65535).contains(port)
+    }
+
     private static func splitHostPort(_ s: String) -> (String, Int)? {
-        var host = s
+        var host = s.trimmingCharacters(in: .whitespacesAndNewlines)
         if host.hasPrefix("[") {
             // IPv6：[::1]:443
             guard let close = host.firstIndex(of: "]") else { return nil }
             let ip = String(host[host.index(after: host.startIndex)..<close])
             let rest = String(host[host.index(after: close)...])
-            guard rest.hasPrefix(":"), let port = Int(rest.dropFirst()) else { return nil }
+            guard rest.hasPrefix(":"),
+                  let port = Int(rest.dropFirst()),
+                  isValidHost(ip),
+                  isValidPort(port) else { return nil }
             return (ip, port)
         }
         guard let colon = host.lastIndex(of: ":"),
               let port = Int(host[host.index(after: colon)...]) else { return nil }
-        host = String(host[..<colon])
+        host = String(host[..<colon]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isValidHost(host), isValidPort(port) else { return nil }
         return (host, port)
     }
 }
