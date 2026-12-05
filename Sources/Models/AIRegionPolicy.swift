@@ -88,9 +88,9 @@ enum AIRegionPolicy {
 
         let lower = label.lowercased()
         let keywordMap: [(keywords: [String], code: String)] = [
-            (["中国", "大陆", "回国", "直连", "北京", "上海", "广州", "深圳", "杭州", "china", "mainland"], "CN"),
-            (["香港", "hong kong", "hongkong"], "HK"),
-            (["澳门", "macau", "macao"], "MO"),
+            (["中国", "大陆", "回国", "直连", "北京", "上海", "广州", "深圳", "杭州", "china", "mainland", "zh-cn", "zhcn", "zh_cn", "chn", "中国节点", "内地"], "CN"),
+            (["香港", "hong kong", "hongkong", "繁中", "zh-hk", "zhhk", "hkg"], "HK"),
+            (["澳门", "macau", "macao", "zh-mo", "zhmo", "moc"], "MO"),
             (["俄罗斯", "莫斯科", "russia", "moscow"], "RU"),
             (["白俄罗斯", "belarus"], "BY"),
             (["伊朗", "iran"], "IR"),
@@ -120,8 +120,8 @@ enum AIRegionPolicy {
             .components(separatedBy: CharacterSet.alphanumerics.inverted)
             .filter { !$0.isEmpty }
         let codeTokens: [(String, String)] = [
-            ("cn", "CN"), ("chn", "CN"), ("hk", "HK"), ("hkg", "HK"),
-            ("mo", "MO"), ("ru", "RU"), ("rus", "RU"), ("by", "BY"),
+            ("cn", "CN"), ("chn", "CN"), ("zhcn", "CN"), ("hk", "HK"), ("hkg", "HK"),
+            ("mo", "MO"), ("moc", "MO"), ("ru", "RU"), ("rus", "RU"), ("by", "BY"),
             ("ir", "IR"), ("kp", "KP"), ("sy", "SY"), ("cu", "CU"),
             ("us", "US"), ("usa", "US"), ("jp", "JP"), ("jpn", "JP"),
             ("sg", "SG"), ("sgp", "SG"), ("gb", "GB"), ("uk", "GB"),
