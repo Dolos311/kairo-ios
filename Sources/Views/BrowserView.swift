@@ -87,11 +87,11 @@ struct BrowserView: View {
 
     var body: some View {
         ZStack {
-            if let loadError {
+            if let errorText = loadError {
                 ContentUnavailableView {
                     Label("空间离线", systemImage: "wifi.slash")
                 } description: {
-                    Text(loadError)
+                    Text(errorText)
                 } actions: {
                     if space.proxy.kind != .none {
                         Button {
