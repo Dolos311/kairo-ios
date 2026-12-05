@@ -42,15 +42,17 @@ import WebKit
 /// per-Space proxy does not.
 /// Subscription tokens must never be forwarded to a different host or
 /// downgraded to HTTP during an automatic redirect.
-private final class SubscriptionRedirectGuard: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+final class SubscriptionRedirectGuard: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private let allowedHost: String
+    private let allowedPort: Int
     private let maximumBytes: Int64
     private let lock = NSLock()
     private var rejected = false
     private var oversize = false
 
-    init(allowedHost: String, maximumBytes: Int64) {
+    init(allowedHost: String, allowedPort: Int?, maximumBytes: Int64) {
         self.allowedHost = allowedHost.lowercased()
+        self.allowedPort = allowedPort ?? 443
         self.maximumBytes = maximumBytes
     }
 
@@ -82,21 +84,27 @@ private final class SubscriptionRedirectGuard: NSObject, URLSessionDownloadDeleg
                     downloadTask: URLSessionDownloadTask,
                     didFinishDownloadingTo location: URL) {}
 
+    func validateRedirectRequest(_ request: URLRequest) -> URLRequest? {
+        guard let destination = request.url,
+              destination.scheme?.lowercased() == "https",
+              destination.host?.lowercased() == allowedHost,
+              (destination.port ?? 443) == allowedPort,
+              destination.user == nil,
+              destination.password == nil else {
+            lock.lock()
+            rejected = true
+            lock.unlock()
+            return nil
+        }
+        return request
+    }
+
     func urlSession(_ session: URLSession,
                     task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest,
                     completionHandler: @escaping (URLRequest?) -> Void) {
-        guard let destination = request.url,
-              destination.scheme?.lowercased() == "https",
-              destination.host?.lowercased() == allowedHost else {
-            lock.lock()
-            rejected = true
-            lock.unlock()
-            completionHandler(nil)
-            return
-        }
-        completionHandler(request)
+        completionHandler(validateRedirectRequest(request))
     }
 }
 
@@ -185,10 +193,12 @@ enum ProxyManager {
             guard let nwPort = Self.nwPort(targetPort) else {
                 throw ProxyError.noProxyConfigured
             }
-            return [ProxyConfiguration(
+            var proxy = ProxyConfiguration(
                 httpCONNECTProxy: .hostPort(host: "127.0.0.1", port: nwPort),
                 tlsOptions: nil
-            )]
+            )
+            proxy.allowFailover = false
+            return [proxy]
         case .http:
             guard let host = config.host, let port = config.port, let nwPort = Self.nwPort(port) else {
                 throw ProxyError.noProxyConfigured
@@ -197,6 +207,7 @@ enum ProxyManager {
                 httpCONNECTProxy: .hostPort(host: NWEndpoint.Host(host), port: nwPort),
                 tlsOptions: nil
             )
+            proxy.allowFailover = false
             if let user = config.username, let pass = config.password {
                 proxy.applyCredential(username: user, password: pass)
             }
@@ -208,6 +219,7 @@ enum ProxyManager {
             var proxy = ProxyConfiguration(
                 socksv5Proxy: .hostPort(host: NWEndpoint.Host(host), port: nwPort)
             )
+            proxy.allowFailover = false
             if let user = config.username, let pass = config.password {
                 proxy.applyCredential(username: user, password: pass)
             }
@@ -221,6 +233,46 @@ enum ProxyManager {
     /// 会让 UInt16(port) 直接 trap，port 是 0 会让 `!` 崩掉
     /// （2026-12-03 审计出来的真 bug，只影响 HTTP / SOCKS5 直连节点，
     /// 协议节点走本地端口，本来就是安全的）。
+    enum ProxyBindingVerification: Equatable, Sendable {
+        case verified(String)
+        case unconfirmed(String)
+        case mismatch(String)
+    }
+
+    /// 基于 Network.ProxyConfiguration 公开 API 的真实能力边界核实代理绑定：
+    /// 1. 仅使用公开可读字段（配置数量、allowFailover、matchDomains、excludedDomains）做确定性 .mismatch 判定；
+    /// 2. 不得使用 debugDescription 判定 .mismatch 或假装验证协议类型/主机/端口，debugDescription 仅作辅助诊断备注；
+    /// 3. 因公开 API 无法读取协议类型、目标主机与端口，公开字段全部通过时诚实返回 .unconfirmed（由 Sentinel 映射为 .unknown）。
+    static func verifyProxyConfigurations(
+        actual: [ProxyConfiguration],
+        expected: [ProxyConfiguration]?,
+        proxy: ProxyConfig
+    ) -> ProxyBindingVerification {
+        guard proxy.kind != .none else {
+            return .mismatch("空间代理类型为 none，不应存在有效代理绑定")
+        }
+        guard let expected, !expected.isEmpty else {
+            return .mismatch("无法构建预期 ProxyConfiguration（代理参数不完整）")
+        }
+        guard !actual.isEmpty else {
+            return .mismatch("WebKit 数据仓库代理绑定为空")
+        }
+        guard actual.count == expected.count else {
+            return .mismatch("代理配置数量不一致（实际 \(actual.count)，预期 \(expected.count)）")
+        }
+        guard actual.allSatisfy({ !$0.allowFailover }) else {
+            return .mismatch("检测到 allowFailover 未禁用，存在直连回退风险")
+        }
+        for (act, exp) in zip(actual, expected) {
+            if act.matchDomains != exp.matchDomains || act.excludedDomains != exp.excludedDomains {
+                return .mismatch("代理域名作用域（matchDomains / excludedDomains）与预期不一致")
+            }
+        }
+        let diagDiff = zip(actual, expected).contains { $0.0.debugDescription != $0.1.debugDescription }
+        let diagNote = diagDiff ? "（辅助诊断提示内部描述存在差异，但公开 API 无法确认）" : ""
+        return .unconfirmed("已通过公开 API 核实数量(\(actual.count))、allowFailover=false 及域名作用域；公开 API 无法读取协议类型/主机/端口\(diagNote)")
+    }
+
     private static func nwPort(_ port: Int) -> NWEndpoint.Port? {
         guard port > 0, port <= 65535 else { return nil }
         return NWEndpoint.Port(rawValue: UInt16(port))
@@ -234,11 +286,14 @@ enum ProxyManager {
     /// 成功返回 nil；失败返回原因（节点不通 / 超时 / 状态码），
     /// 调用方直接显示给用户，别只写一句“没准备好”。
     static func healthCheckFailure(proxy: ProxyConfig, urlString: String) async -> String? {
-        guard let configs = try? proxyConfigurations(for: proxy) else { return "代理没有配好" }
+        guard let configs = try? proxyConfigurations(for: proxy), !configs.isEmpty else { return "代理没有配好" }
         let sessionConfig = URLSessionConfiguration.ephemeral
         sessionConfig.proxyConfigurations = configs
+        sessionConfig.waitsForConnectivity = false
         sessionConfig.timeoutIntervalForRequest = 10
+        sessionConfig.timeoutIntervalForResource = 12
         let session = URLSession(configuration: sessionConfig)
+        defer { session.invalidateAndCancel() }
         guard let url = URL(string: urlString) else { return "检查地址写错了" }
         var request = URLRequest(url: url)
         request.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
@@ -354,11 +409,12 @@ enum ProxyManager {
     /// 任意来源命中受限地区（CN/HK/MO/RU等）、Tor 或多源归属地冲突即硬拦截断开。
     /// 轻量出口 IP 复核（单源 Cloudflare Trace，用于切空间复用已验证节点时后台快速核对是否漂移或跨区）。
     static func quickExitIPCheck(proxy: ProxyConfig) async -> (ip: String?, countryCode: String?) {
-        guard let configs = try? proxyConfigurations(for: proxy) else { return (nil, nil) }
+        guard let configs = try? proxyConfigurations(for: proxy), !configs.isEmpty else { return (nil, nil) }
         let cfg = URLSessionConfiguration.ephemeral
         cfg.proxyConfigurations = configs
-        cfg.timeoutIntervalForRequest = 4
-        cfg.timeoutIntervalForResource = 5
+        cfg.waitsForConnectivity = false
+        cfg.timeoutIntervalForRequest = 3
+        cfg.timeoutIntervalForResource = 4
         let session = URLSession(configuration: cfg)
         defer { session.invalidateAndCancel() }
         let finding = await fetchCloudflareTrace(session: session)
@@ -437,6 +493,31 @@ enum ProxyManager {
             || lower.hasPrefix("tun")
     }
 
+    nonisolated static func isRoutableTunnelAddress(_ addr: UnsafePointer<sockaddr>?) -> Bool {
+        guard let addr else { return false }
+        let family = Int32(addr.pointee.sa_family)
+        if family == AF_INET {
+            let sin = UnsafeRawPointer(addr).assumingMemoryBound(to: sockaddr_in.self).pointee
+            let ip = UInt32(bigEndian: sin.sin_addr.s_addr)
+            let firstOctet = (ip >> 24) & 0xFF
+            let secondOctet = (ip >> 16) & 0xFF
+            if firstOctet == 127 || (firstOctet == 169 && secondOctet == 254) || ip == 0 {
+                return false
+            }
+            return true
+        }
+        if family == AF_INET6 {
+            let sin6 = UnsafeRawPointer(addr).assumingMemoryBound(to: sockaddr_in6.self).pointee
+            let bytes = withUnsafeBytes(of: sin6.sin6_addr) { Array($0) }
+            guard bytes.count == 16 else { return false }
+            let isAllZero = bytes.allSatisfy { $0 == 0 }
+            let isLoopback = bytes.prefix(15).allSatisfy { $0 == 0 } && bytes[15] == 1
+            let isLinkLocal = bytes[0] == 0xFE && (bytes[1] & 0xC0) == 0x80
+            return !isAllZero && !isLoopback && !isLinkLocal
+        }
+        return false
+    }
+
     nonisolated static func currentSystemNetworkSnapshot() -> SystemNetworkSnapshot {
         let dict = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any]
         let scopedDictAvailable = (dict != nil)
@@ -466,7 +547,7 @@ enum ProxyManager {
                 let upAndRunning = (flags & (IFF_UP | IFF_RUNNING)) == (IFF_UP | IFF_RUNNING)
                 if upAndRunning, let cName = ptr.pointee.ifa_name {
                     let name = String(cString: cName)
-                    if isTunnelInterfaceName(name) {
+                    if isTunnelInterfaceName(name), isRoutableTunnelAddress(ptr.pointee.ifa_addr) {
                         runningIfaces.insert(name)
                     }
                 }
@@ -584,7 +665,8 @@ enum ProxyManager {
             checkedAt: now
         )
 
-        let boundCount = dataStore.proxyConfigurations.count
+        let actualConfigs = dataStore.proxyConfigurations
+        let boundCount = actualConfigs.count
         let webKitItem: HealthCheckItemResult = {
             if !space.proxyEnabled || space.proxy.kind == .none {
                 return HealthCheckItemResult(
@@ -594,20 +676,33 @@ enum ProxyManager {
                     checkedAt: now
                 )
             }
-            if boundCount > 0 {
+            if boundCount == 0 {
                 return HealthCheckItemResult(
-                    status: .healthy,
-                    detail: "独立数据仓库已绑定（\(boundCount) 条配置）",
-                    reason: nil,
+                    status: .error,
+                    detail: "WebKit 数据仓库代理绑定为空",
+                    reason: "需要重新绑定独立 WKWebsiteDataStore 代理",
                     checkedAt: now
                 )
             }
-            return HealthCheckItemResult(
-                status: .error,
-                detail: "WebKit 数据仓库代理绑定为空",
-                reason: "需要重新绑定独立 WKWebsiteDataStore 代理",
-                checkedAt: now
-            )
+            let expectedConfigs = try? proxyConfigurations(for: space.proxy)
+            switch verifyProxyConfigurations(actual: actualConfigs, expected: expectedConfigs, proxy: space.proxy) {
+            case .verified(let detail):
+                return HealthCheckItemResult(status: .healthy, detail: detail, reason: nil, checkedAt: now)
+            case .unconfirmed(let detail):
+                return HealthCheckItemResult(
+                    status: .unknown,
+                    detail: detail,
+                    reason: "Network.ProxyConfiguration 公开 API 无法读取协议类型/主机/端口，标记为未知/无法验证",
+                    checkedAt: now
+                )
+            case .mismatch(let detail):
+                return HealthCheckItemResult(
+                    status: .error,
+                    detail: detail,
+                    reason: "请重新绑定独立 WKWebsiteDataStore 代理",
+                    checkedAt: now
+                )
+            }
         }()
 
         guard space.proxyEnabled, space.proxy.kind != .none else {
@@ -713,7 +808,7 @@ enum ProxyManager {
     }
 
     static func checkIPPurity(proxy: ProxyConfig) async -> IPPurityReport {
-        guard let configs = try? proxyConfigurations(for: proxy) else {
+        guard let configs = try? proxyConfigurations(for: proxy), !configs.isEmpty else {
             return IPPurityReport(
                 exitIP: nil, countryCode: nil, city: nil, timeZoneID: nil, asnOrg: nil,
                 findings: [], blockedReason: "代理未配置，已保持离线不直连", riskWarnings: []
@@ -721,8 +816,9 @@ enum ProxyManager {
         }
         let sessionConfig = URLSessionConfiguration.ephemeral
         sessionConfig.proxyConfigurations = configs
-        sessionConfig.timeoutIntervalForRequest = 6
-        sessionConfig.timeoutIntervalForResource = 8
+        sessionConfig.waitsForConnectivity = false
+        sessionConfig.timeoutIntervalForRequest = 3.5
+        sessionConfig.timeoutIntervalForResource = 4.5
         let session = URLSession(configuration: sessionConfig)
         defer { session.invalidateAndCancel() }
 
@@ -945,10 +1041,11 @@ enum ProxyManager {
         configuration.timeoutIntervalForResource = 35
         configuration.httpAdditionalHeaders = [
             "Accept": "text/plain, application/json, application/yaml, text/yaml, */*",
-            "User-Agent": "Kairo/0.7.7"
+            "User-Agent": "Kairo/0.8.0"
         ]
         let redirectGuard = SubscriptionRedirectGuard(
             allowedHost: originalHost,
+            allowedPort: url.port,
             maximumBytes: Int64(maximumSubscriptionBytes)
         )
         let session = URLSession(configuration: configuration,
@@ -975,11 +1072,13 @@ enum ProxyManager {
         }
         defer { try? FileManager.default.removeItem(at: temporaryFile) }
 
+        let originalPort = url.port ?? 443
         guard !redirectGuard.didRejectRedirect,
               !redirectGuard.didRejectOversize,
               let finalURL = response.url,
               finalURL.scheme?.lowercased() == "https",
-              finalURL.host?.lowercased() == originalHost else {
+              finalURL.host?.lowercased() == originalHost,
+              (finalURL.port ?? 443) == originalPort else {
             if redirectGuard.didRejectOversize { throw ProxyError.subscriptionTooLarge }
             throw ProxyError.subscriptionRedirectedInsecurely
         }
