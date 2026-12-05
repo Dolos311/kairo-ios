@@ -16,10 +16,11 @@ struct SubscriptionsView: View {
     var body: some View {
         List {
             Section {
-                TextField("粘贴订阅链接（https://…）", text: $subscriptionURL)
+                SecureField("粘贴订阅链接（https://…）", text: $subscriptionURL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
+                    .privacySensitive()
                 Button {
                     Task { await importSubscription() }
                 } label: {
