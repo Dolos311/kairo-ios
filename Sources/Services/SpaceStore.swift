@@ -23,6 +23,17 @@ final class SpaceStore: ObservableObject {
     @Published private(set) var activeSpaceID: UUID?
     @Published private(set) var persistenceError: String?
     private var persistenceLocked = false
+    private var recoveryTasks: [UUID: Task<ProxyRecoveryResult, Never>] = [:]
+
+    struct ProxyRecoveryResult: Sendable, Equatable {
+        let spaceID: UUID
+        let succeeded: Bool
+        let stage: String
+        let message: String
+        let exitIP: String?
+        let countryCode: String?
+        let externalVPN: ProxyManager.ExternalVPNReport
+    }
 
     var activeSpace: Space? { spaces.first { $0.id == activeSpaceID } }
 
@@ -276,6 +287,196 @@ final class SpaceStore: ObservableObject {
         // 仅在配置持久化成功后才关闭内核，避免内存与磁盘状态不一致。
         if !enabled {
             CoreManager.shared.stopCore(for: space)
+        }
+    }
+
+    func isRecoveringProxy(for spaceID: UUID) -> Bool {
+        recoveryTasks[spaceID] != nil
+    }
+
+    /// 为指定空间执行真实、幂等、并发安全的代理恢复流程：
+    /// 1) 同一空间并发点击或前后台同时触发时复用同一个恢复任务；
+    /// 2) 绝不触碰其他空间的 WKWebsiteDataStore、Cookie、登录态与指纹；
+    /// 3) 即使 proxyEnabled 原来已是 true，也会真实检查并重载 Core / 绑定 WebKit / 复核出口；
+    /// 4) 任何阶段失败均保持空间离线并清空该空间的代理绑定（绝不直连）。
+    @discardableResult
+    func recoverProxy(for spaceID: UUID, subscriptionStore: SubscriptionStore) async -> ProxyRecoveryResult {
+        if let existing = recoveryTasks[spaceID] {
+            return await existing.value
+        }
+        let task = Task { @MainActor [weak self] () -> ProxyRecoveryResult in
+            guard let self else {
+                return ProxyRecoveryResult(
+                    spaceID: spaceID, succeeded: false, stage: "cancelled",
+                    message: "空间管理器已释放", exitIP: nil, countryCode: nil,
+                    externalVPN: ProxyManager.detectExternalVPN()
+                )
+            }
+            defer { self.recoveryTasks.removeValue(forKey: spaceID) }
+            return await self.runRecoverProxy(for: spaceID, subscriptionStore: subscriptionStore)
+        }
+        recoveryTasks[spaceID] = task
+        return await task.value
+    }
+
+    private func runRecoverProxy(for spaceID: UUID, subscriptionStore: SubscriptionStore) async -> ProxyRecoveryResult {
+        let vpnReport = ProxyManager.detectExternalVPN()
+        guard let index = spaces.firstIndex(where: { $0.id == spaceID }) else {
+            return ProxyRecoveryResult(
+                spaceID: spaceID, succeeded: false, stage: "space_lookup",
+                message: "未找到目标空间", exitIP: nil, countryCode: nil, externalVPN: vpnReport
+            )
+        }
+
+        var target = spaces[index]
+        guard target.proxy.kind != .none else {
+            return ProxyRecoveryResult(
+                spaceID: spaceID, succeeded: false, stage: "config",
+                message: "当前空间未绑定代理节点，请先在设置中选择节点。", exitIP: nil, countryCode: nil,
+                externalVPN: vpnReport
+            )
+        }
+
+        let resolvedNode: ProxyNode? = {
+            guard target.proxy.kind == .local else { return nil }
+            if let subID = UUID(uuidString: target.proxy.subscriptionID ?? ""),
+               let label = target.proxy.nodeLabel,
+               let live = subscriptionStore.node(subscriptionID: subID, label: label) {
+                return live
+            }
+            return target.lastAppliedNode
+        }()
+
+        if target.proxy.kind == .local && resolvedNode == nil {
+            let dataStore = WKWebsiteDataStore(forIdentifier: target.dataStoreID)
+            dataStore.proxyConfigurations = []
+            return ProxyRecoveryResult(
+                spaceID: spaceID, succeeded: false, stage: "node_resolve",
+                message: "未找到该空间绑定的节点配置或本地快照，请前往设置重新选择节点。",
+                exitIP: nil, countryCode: nil, externalVPN: vpnReport
+            )
+        }
+
+        if !target.proxyEnabled {
+            let backup = spaces[index]
+            target.proxyEnabled = true
+            spaces[index] = target
+            do {
+                try saveOrThrow()
+            } catch {
+                spaces[index] = backup
+                return ProxyRecoveryResult(
+                    spaceID: spaceID, succeeded: false, stage: "persist",
+                    message: "代理开关持久化失败：\(error.localizedDescription)",
+                    exitIP: nil, countryCode: nil, externalVPN: vpnReport
+                )
+            }
+        }
+
+        let isActiveTarget = (activeSpaceID == nil || activeSpaceID == spaceID)
+        let dataStore = WKWebsiteDataStore(forIdentifier: target.dataStoreID)
+
+        if target.proxy.kind == .local, let node = resolvedNode {
+            if isActiveTarget {
+                let (alive, coreErr) = await CoreManager.shared.ensureSpaceCoreAlive(for: target, node: node)
+                guard alive else {
+                    dataStore.proxyConfigurations = []
+                    CoreManager.shared.stopCore(for: target)
+                    SwitchDiagnostics.shared.recordError(
+                        spaceID: spaceID, category: "proxy_recover_core",
+                        summary: coreErr ?? "local core start failed"
+                    )
+                    return ProxyRecoveryResult(
+                        spaceID: spaceID, succeeded: false, stage: "core",
+                        message: coreErr ?? "本地内核恢复失败", exitIP: nil, countryCode: nil,
+                        externalVPN: ProxyManager.detectExternalVPN()
+                    )
+                }
+            } else {
+                // 非活动空间恢复：不打断当前活动空间的 Core，仅通过独立测速服务验证节点可用性并重新绑定独立数据仓库。
+                let (ms, err) = await CoreManager.shared.testNode(node)
+                guard ms != nil else {
+                    dataStore.proxyConfigurations = []
+                    return ProxyRecoveryResult(
+                        spaceID: spaceID, succeeded: false, stage: "node_probe",
+                        message: err ?? "节点连通校验失败", exitIP: nil, countryCode: nil,
+                        externalVPN: ProxyManager.detectExternalVPN()
+                    )
+                }
+            }
+        }
+
+        do {
+            let configs = try ProxyManager.proxyConfigurations(for: target.proxy)
+            dataStore.proxyConfigurations = configs
+            guard !dataStore.proxyConfigurations.isEmpty else {
+                throw ProxyManager.ProxyError.proxyUnreachable("WebKit 数据仓库代理绑定为空")
+            }
+
+            if isActiveTarget || target.proxy.kind != .local {
+                try await ProxyManager.apply(space: target, to: dataStore)
+                let purity = await ProxyManager.checkIPPurity(proxy: target.proxy)
+                guard purity.isAllowed else {
+                    throw ProxyManager.ProxyError.unsupportedRegion(purity.blockedReason ?? "出口 IP 未通过安全校验")
+                }
+                if let cc = purity.countryCode, !target.fingerprint.isCoherent(with: cc) {
+                    throw ProxyManager.ProxyError.coherenceFailed
+                }
+                if let node = resolvedNode {
+                    CoreManager.shared.markNodeVerified(node, exitIP: purity.exitIP, countryCode: purity.countryCode)
+                    if let currentIndex = spaces.firstIndex(where: { $0.id == spaceID }) {
+                        var updated = spaces[currentIndex]
+                        updated.lastAppliedNode = node
+                        if let ip = purity.exitIP, updated.pinnedExitIP == nil {
+                            updated.pinnedExitIP = ip
+                            if let cc = purity.countryCode { updated.pinnedExitCountry = cc.uppercased() }
+                        }
+                        spaces[currentIndex] = updated
+                        try? saveOrThrow()
+                    }
+                } else {
+                    CoreManager.shared.clearNetworkChangedFlag()
+                }
+                SwitchDiagnostics.shared.markProxyApplied(
+                    spaceID: target.id, dataStoreID: target.dataStoreID,
+                    healthPassed: true, summary: "recovered: \(purity.summaryText)"
+                )
+                return ProxyRecoveryResult(
+                    spaceID: spaceID, succeeded: true, stage: "ready",
+                    message: "代理已恢复并通过出口验证",
+                    exitIP: purity.exitIP, countryCode: purity.countryCode,
+                    externalVPN: ProxyManager.detectExternalVPN()
+                )
+            } else {
+                SwitchDiagnostics.shared.markProxyApplied(
+                    spaceID: target.id, dataStoreID: target.dataStoreID,
+                    healthPassed: true, summary: "recovered inactive space store binding"
+                )
+                return ProxyRecoveryResult(
+                    spaceID: spaceID, succeeded: true, stage: "ready",
+                    message: "已重新绑定该空间的代理配置",
+                    exitIP: target.pinnedExitIP, countryCode: target.pinnedExitCountry,
+                    externalVPN: ProxyManager.detectExternalVPN()
+                )
+            }
+        } catch {
+            dataStore.proxyConfigurations = []
+            if isActiveTarget {
+                CoreManager.shared.stopCore(for: target)
+            }
+            if let node = resolvedNode {
+                CoreManager.shared.invalidateNodeVerification(for: node)
+            }
+            SwitchDiagnostics.shared.recordError(
+                spaceID: spaceID, category: "proxy_recover_failed",
+                summary: error.localizedDescription
+            )
+            return ProxyRecoveryResult(
+                spaceID: spaceID, succeeded: false, stage: "verify",
+                message: error.localizedDescription,
+                exitIP: nil, countryCode: nil,
+                externalVPN: ProxyManager.detectExternalVPN()
+            )
         }
     }
 
