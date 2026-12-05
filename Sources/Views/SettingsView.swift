@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// 设置：App 的全部主功能都在这里，按模块拆成独立子页面：
 /// - 空间 → SpacesView（列表、新建、编辑）；
@@ -52,7 +53,7 @@ struct SettingsView: View {
 
                 Section("关于") {
                     Button("致谢与参考项目") { showCredits = true }
-                    Text("Kairo v0.8.0-beta")
+                    Text("Kairo v0.8.1")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
@@ -79,8 +80,12 @@ struct DiagnosticsBackupView: View {
         List {
             Section("诊断日志") {
                 Button("复制空间切换脱敏诊断报告") {
-                    UIPasteboard.general.string = SwitchDiagnostics.shared.exportSanitizedReport()
-                    statusBanner = "已复制脱敏诊断报告（已剥离 URL 参数、Token、API Key 与聊天内容）"
+                    let report = SwitchDiagnostics.shared.exportSanitizedReport()
+                    UIPasteboard.general.setItems(
+                        [[UTType.utf8PlainText.identifier: report]],
+                        options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)]
+                    )
+                    statusBanner = "已复制脱敏诊断报告（仅限本机剪贴板，2 分钟后自动清除）"
                 }
                 Text("诊断系统仅记录请求阶段耗时与状态码，严格分离 SSE / XHR / WebSocket 通道，绝不读取请求体、响应体或 Cookie。")
                     .font(.footnote).foregroundStyle(.secondary)
@@ -94,8 +99,11 @@ struct DiagnosticsBackupView: View {
                     do {
                         let data = try SpaceBackupService.exportJSON(spaces: store.spaces)
                         if let str = String(data: data, encoding: .utf8) {
-                            UIPasteboard.general.string = str
-                            statusBanner = "已复制 \(store.spaces.count) 个空间的可迁移配置（不含网页 Cookie 与订阅密钥）"
+                            UIPasteboard.general.setItems(
+                                [[UTType.utf8PlainText.identifier: str]],
+                                options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)]
+                            )
+                            statusBanner = "已复制 \(store.spaces.count) 个空间的可迁移配置（仅限本机剪贴板，2 分钟后自动清除）"
                         }
                     } catch {
                         statusBanner = "导出备份失败：\(error.localizedDescription)"
