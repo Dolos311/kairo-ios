@@ -139,8 +139,14 @@ final class SentinelCenter: ObservableObject {
             spacesURL: resolvedSpacesURL,
             subscriptionsURL: resolvedSubsURL,
             logURL: resolvedLogURL,
-            spaceReadHandler: spaceReadHandler ?? { url in try SecureFileStore.read([Space].self, from: url) },
-            subscriptionReadHandler: subscriptionReadHandler ?? { url in try SecureFileStore.read([Subscription].self, from: url) },
+            spaceReadHandler: spaceReadHandler ?? { url in
+                guard let data = try SecureFileStore.read(from: url) else { return [] }
+                return try JSONDecoder().decode([Space].self, from: data)
+            },
+            subscriptionReadHandler: subscriptionReadHandler ?? { url in
+                guard let data = try SecureFileStore.read(from: url) else { return [] }
+                return try JSONDecoder().decode([Subscription].self, from: data)
+            },
             now: now
         )
 
@@ -395,7 +401,7 @@ final class SentinelCenter: ObservableObject {
             }
             do {
                 _ = try spaceReadHandler(spacesURL)
-            } catch SecureFileStore.StoreError.keychainUnavailable {
+            } catch SecureFileStore.StoreError.keychain, SecureFileStore.StoreError.keychainUnavailable {
                 return GlobalCheckItem(
                     id: "storage",
                     title: "本地加密存储与日志",
@@ -426,7 +432,7 @@ final class SentinelCenter: ObservableObject {
             }
             do {
                 _ = try subscriptionReadHandler(subscriptionsURL)
-            } catch SecureFileStore.StoreError.keychainUnavailable {
+            } catch SecureFileStore.StoreError.keychain, SecureFileStore.StoreError.keychainUnavailable {
                 return GlobalCheckItem(
                     id: "storage",
                     title: "本地加密存储与日志",
