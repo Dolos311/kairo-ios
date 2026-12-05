@@ -818,8 +818,8 @@ enum ProxyManager {
         let sessionConfig = URLSessionConfiguration.ephemeral
         sessionConfig.proxyConfigurations = configs
         sessionConfig.waitsForConnectivity = false
-        sessionConfig.timeoutIntervalForRequest = 3.5
-        sessionConfig.timeoutIntervalForResource = 4.5
+        sessionConfig.timeoutIntervalForRequest = 8.0
+        sessionConfig.timeoutIntervalForResource = 10.0
         let session = URLSession(configuration: sessionConfig)
         defer { session.invalidateAndCancel() }
 
