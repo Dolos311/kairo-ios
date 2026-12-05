@@ -346,6 +346,9 @@ struct CreateSpaceView: View {
                     },
                     onCancel: {
                         onboardingSpace = nil
+                        if let active = store.activeSpace, active.proxyEnabled, active.proxy.kind == .local {
+                            Task { await store.recoverProxy(for: active.id, subscriptionStore: subscriptionStore) }
+                        }
                     }
                 )
                 .environmentObject(subscriptionStore)
@@ -491,26 +494,34 @@ struct CreateSpaceView: View {
     private func performSave() {
         let proxy = selectedProxy()
         if var existing {
+            let proxyChanged = (existing.proxy != proxy)
             existing.name = name.trimmingCharacters(in: .whitespaces)
             existing.emoji = emoji
             existing.avatarImageData = avatarImageData
             existing.proxy = proxy
-            // 选了节点就是开了代理，没选就是关的（和新建空间一个规矩，
-            // 见 Space.init）。不写这行，编辑时 proxyEnabled 会留在旧值，
-            // 刚配好节点的空间进浏览器还显示“代理已关闭”。
+            if proxyChanged {
+                existing.pinnedExitIP = nil
+                existing.pinnedExitCountry = nil
+                existing.lastAppliedNode = selectedNode()
+            }
             existing.proxyEnabled = proxy.kind != .none
             existing.lockdownMode = lockdownMode
             existing.canvasFarbling = canvasFarbling
             store.updateSpace(existing)
-            // 保存完直接进这个空间的浏览器，不是回主页——
-            // 主页那个浏览器只用来连上之后切换账号（2026-12-03 Ling 明确说了）。
-            // 以前编辑保存不切空间，改完还停在旧空间的浏览器上，
-            // 看着就像“保存了但没进去”。
-            store.switchTo(existing)
             if aiChanged {
-                // 换 AI：旧 AI 的登录数据清掉，首页换成新 AI 的官网。
-                Task { await store.changeAI(ai, homepageURL: ai == .custom ? customURL : nil, for: existing) }
+                // 先清空旧 AI 登录态与更新首页，再切换到该空间，避免 WebView 与擦除操作竞态。
+                let targetAI = ai
+                let targetCustomURL = (ai == .custom ? customURL : nil)
+                let edited = existing
+                Task {
+                    _ = await store.changeAI(targetAI, homepageURL: targetCustomURL, for: edited)
+                    let latest = store.spaces.first(where: { $0.id == edited.id }) ?? edited
+                    store.switchTo(latest)
+                    dismiss()
+                }
+                return
             }
+            store.switchTo(existing)
             // 代理换了不用再单独调 applyProxy：上面 switchTo 之后，
             // BrowserView.task 会起内核 + 配代理（同一条路）。
             // 以前这里还并行跑一个 applyProxy，它用真实下标算端口
