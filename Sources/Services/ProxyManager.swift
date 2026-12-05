@@ -945,7 +945,7 @@ enum ProxyManager {
         configuration.timeoutIntervalForResource = 35
         configuration.httpAdditionalHeaders = [
             "Accept": "text/plain, application/json, application/yaml, text/yaml, */*",
-            "User-Agent": "Kairo/0.7.6"
+            "User-Agent": "Kairo/0.7.7"
         ]
         let redirectGuard = SubscriptionRedirectGuard(
             allowedHost: originalHost,
