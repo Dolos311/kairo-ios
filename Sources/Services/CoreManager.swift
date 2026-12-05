@@ -334,6 +334,10 @@ final class CoreManager: ObservableObject {
             // 旧服务还拿着 cache-space.db 的锁时建新服务，新服务一起
             // 就撞上，10 秒后报 initialize cache-file 超时。
             await awaitPendingCloses()
+            // 冷启动或刚关掉旧服务后清理残留 cache-space.db，避免上次异常退出损坏 bbolt 文件导致启动即崩溃。
+            if let working = workingPath {
+                try? FileManager.default.removeItem(at: working.appendingPathComponent("cache-space.db"))
+            }
             CrashTrace.log("CoreManager.startCore new spaceServer")
             let created: Result<ServerBox, CoreError> = await Task.detached {
                 Self.coreQueue.sync {
@@ -347,6 +351,7 @@ final class CoreManager: ObservableObject {
             }.value
             do {
                 spaceServer = try created.get()
+                CrashTrace.log("CoreManager.startCore created spaceServer")
             } catch {
                 state = .failed(error.localizedDescription)
                 lastError = error.localizedDescription
@@ -368,7 +373,9 @@ final class CoreManager: ObservableObject {
             throw CoreError.reloadFailed("核心启动已被停止或空间切换取消")
         }
         do {
+            CrashTrace.log("CoreManager.startCore reloadService start")
             try await reloadService(activeBox, config: config, cacheFile: "cache-space.db")
+            CrashTrace.log("CoreManager.startCore reloadService ok")
         } catch {
             spaceServerOwner = nil
             activeSpaceParams = nil
@@ -642,8 +649,11 @@ final class CoreManager: ObservableObject {
             return (nil, "节点配置有问题：\(error.localizedDescription)")
         }
         if testServer == nil {
-            // 同 startCore：建新服务之前，先等前面发出去的关都关完。
+            // 同 startCore：建新服务之前，先等前面发出去的关都关完，并清理可能损坏的测速缓存库。
             await awaitPendingCloses()
+            if let working = workingPath {
+                try? FileManager.default.removeItem(at: working.appendingPathComponent("cache-test.db"))
+            }
             CrashTrace.log("CoreManager.runTestNode new testServer")
             let created: Result<ServerBox, CoreError> = await Task.detached {
                 Self.coreQueue.sync {
