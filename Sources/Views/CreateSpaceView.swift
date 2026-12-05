@@ -51,6 +51,8 @@ struct CreateSpaceView: View {
     @State private var lockdownMode = false
     @State private var canvasFarbling = false
     @State private var onboardingSpace: Space?
+    @State private var showSubscriptionsSheet = false
+    @State private var regionGeneration: UInt64 = 0
 
     // 头像就用苹果自带的笑脸 emoji，简单好认；想用自己的照片就点导入。
     private let emojis = ["😀", "😄", "😁", "😊", "🙂", "😎", "🥳", "😍", "🤩", "😜", "😇", "🥰"]
@@ -60,6 +62,7 @@ struct CreateSpaceView: View {
         !name.trimmingCharacters(in: .whitespaces).isEmpty
             && (isEdit || fingerprint != nil)
             && selectedNode() != nil
+            && (ai != .custom || normalizedCustomURL() != nil)
     }
 
     var body: some View {
@@ -177,7 +180,7 @@ struct CreateSpaceView: View {
                             }
                             .font(.footnote)
                         }
-                        Text(isEdit ? "指纹已固定，创建后不能修改。" : "已自动按真实机型与所选地区生成完整指纹（语言固定 en-US），创建后不可修改。")
+                        Text(isEdit ? "指纹已固定，创建后不能修改。" : "已使用本地标准化兼容模板生成（地区/语言与 UA 解耦；UA 不改变真实 IP 地区）。")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     DisclosureGroup("高级安全") {
@@ -191,8 +194,16 @@ struct CreateSpaceView: View {
                 // 代理：从订阅里挑
                 Section("代理") {
                     if subscriptionStore.subscriptions.isEmpty {
-                        Text("先去设置 → 代理订阅导入可用订阅，再回来选择节点。每个空间都必须绑定独立代理。")
-                            .font(.footnote).foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("还没有代理订阅，每个空间都必须绑定独立代理。")
+                                .font(.footnote).foregroundStyle(.secondary)
+                            Button {
+                                showSubscriptionsSheet = true
+                            } label: {
+                                Label("导入代理订阅", systemImage: "plus.circle")
+                            }
+                            .buttonStyle(.bordered)
+                        }
                     } else {
                         ForEach(subscriptionStore.subscriptions) { sub in
                             let availableNodes = sub.nodes
@@ -353,6 +364,19 @@ struct CreateSpaceView: View {
                 )
                 .environmentObject(subscriptionStore)
             }
+            .sheet(isPresented: $showSubscriptionsSheet) {
+                NavigationStack {
+                    SubscriptionsView()
+                        .environmentObject(store)
+                        .environmentObject(subscriptionStore)
+                        .environmentObject(speedTestStore)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("完成") { showSubscriptionsSheet = false }
+                            }
+                        }
+                }
+            }
         }
     }
 
@@ -399,6 +423,8 @@ struct CreateSpaceView: View {
     }
 
     private func generateFingerprint(for targetRegion: ProxyRegion) {
+        regionGeneration &+= 1
+        let expectedGeneration = regionGeneration
         let size = (UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.screen.bounds.size) ?? CGSize(width: 393, height: 852)
         let prev = fingerprint
         var candidate = FingerprintProfile.random(
@@ -410,6 +436,7 @@ struct CreateSpaceView: View {
                 region: targetRegion,
                 screenSize: (width: Int(size.width), height: Int(size.height)))
         }
+        guard regionGeneration == expectedGeneration else { return }
         fingerprint = candidate
     }
 
@@ -458,10 +485,24 @@ struct CreateSpaceView: View {
 
     /// 换了 AI 要先问一句：换 AI 会清空这个空间的登录（旧 AI 的账号就退出了），
     /// 不问直接换，用户会以为账号丢了。
+    private func normalizedCustomURL() -> String? {
+        var text = customURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        if !text.contains("://") { text = "https://" + text }
+        guard let url = URL(string: text),
+              url.scheme?.lowercased() == "https",
+              url.host?.isEmpty == false else {
+            return nil
+        }
+        return url.absoluteString
+    }
+
     private var aiChanged: Bool {
         guard let existing else { return false }
         if ai != existing.ai { return true }
-        if ai == .custom { return customURL != existing.homepageURL }
+        if ai == .custom {
+            return (normalizedCustomURL() ?? customURL) != existing.homepageURL
+        }
         return false
     }
 
@@ -479,9 +520,10 @@ struct CreateSpaceView: View {
         validating = true
         validationChecks = nil
         Task {
+            let targetHomepage = ai == .custom ? (normalizedCustomURL() ?? customURL) : ai.homepageURL
             let checks = await SpaceValidator.validate(
                 proxy: selectedProxy(), node: node,
-                homepageURL: ai == .custom ? customURL : ai.homepageURL,
+                homepageURL: targetHomepage,
                 fingerprint: fingerprint)
             validating = false
             validationChecks = checks
@@ -511,7 +553,7 @@ struct CreateSpaceView: View {
             if aiChanged {
                 // 先清空旧 AI 登录态与更新首页，再切换到该空间，避免 WebView 与擦除操作竞态。
                 let targetAI = ai
-                let targetCustomURL = (ai == .custom ? customURL : nil)
+                let targetCustomURL = (ai == .custom ? normalizedCustomURL() : nil)
                 let edited = existing
                 Task {
                     _ = await store.changeAI(targetAI, homepageURL: targetCustomURL, for: edited)
@@ -539,7 +581,7 @@ struct CreateSpaceView: View {
                 proxy: proxy,
                 avatarImageData: avatarImageData,
                 ai: ai,
-                homepageURL: ai == .custom ? customURL : nil,
+                homepageURL: ai == .custom ? normalizedCustomURL() : nil,
                 setupConfirmed: false,
                 lockdownMode: lockdownMode,
                 canvasFarbling: canvasFarbling
