@@ -269,6 +269,7 @@ struct MuseSpacesApp: App {
                 }
             }
             .onAppear {
+                _ = store.refreshExternalVPNCheck()
                 if faceIDLock && !lockController.isUnlocked {
                     Task { await lockController.authenticate(faceIDLockEnabled: faceIDLock) }
                 }
@@ -277,6 +278,9 @@ struct MuseSpacesApp: App {
                 lockController.syncLockPreference(newValue)
             }
             .onChange(of: scenePhase) { _, newPhase in
+                if newPhase == .active {
+                    _ = store.refreshExternalVPNCheck()
+                }
                 lockController.handleScenePhase(newPhase, faceIDLockEnabled: faceIDLock)
             }
         }
