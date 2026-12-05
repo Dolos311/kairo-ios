@@ -12,6 +12,8 @@
 set -euo pipefail
 
 SING_BOX_VERSION="v1.14.7"
+GOMOBILE_VERSION="v0.0.0-20251113184115-a159579294ab"
+LIBBOX_BUILD_TAGS="with_utls,with_clash_api"
 OUT="Libbox.xcframework"
 
 if [ -d "$OUT" ]; then
@@ -32,7 +34,10 @@ git clone --depth 1 --branch "$SING_BOX_VERSION" \
   https://github.com/SagerNet/sing-box.git "$WORK/sing-box"
 
 export PATH="$PATH:$(go env GOPATH)/bin"
-go install golang.org/x/mobile/cmd/gomobile@latest
+echo "Using Go: $(go version)"
+echo "Pinned sing-box: $SING_BOX_VERSION | gomobile/gobind: $GOMOBILE_VERSION | tags: $LIBBOX_BUILD_TAGS"
+go install "golang.org/x/mobile/cmd/gomobile@${GOMOBILE_VERSION}"
+go install "golang.org/x/mobile/cmd/gobind@${GOMOBILE_VERSION}"
 gomobile init
 
 cd "$WORK/sing-box"
@@ -51,7 +56,7 @@ echo "Applied patches/reality-xray.patch"
 # Go 1.26 的 gomobile 要求目标模块自己把 x/mobile 记成工具依赖，
 # 不然 bind 报错 “not in the module dependency graph”。
 # （只改临时克隆里的 go.mod，不动原仓库。）
-go get -tool golang.org/x/mobile/cmd/gobind
+go get -tool "golang.org/x/mobile/cmd/gobind@${GOMOBILE_VERSION}"
 # -target=ios/arm64：只要真机片（IPA 只装真机，模拟器片不要）。
 # tags 瘦身（2026-12-03）：上一版编全了，IPA 18.7 MB、装完 55 MB，
 # 用户嫌大。其实我们只用 VMess / VLESS / Trojan / SS（TCP/WS/gRPC），
@@ -62,8 +67,17 @@ go get -tool golang.org/x/mobile/cmd/gobind
 # -ldflags "-s -w"：去掉 Go 的符号表和调试信息，包再小一圈。
 gomobile bind -target=ios \
   -ldflags "-s -w" \
-  -tags 'with_utls,with_clash_api' \
+  -tags "$LIBBOX_BUILD_TAGS" \
   -o "$OLDPWD/$OUT" ./experimental/libbox
 
-echo "Built $OUT"
+cat > "$OLDPWD/$OUT/BUILD_MANIFEST.txt" <<MANIFEST
+sing_box_version=${SING_BOX_VERSION}
+gomobile_version=${GOMOBILE_VERSION}
+gobind_version=${GOMOBILE_VERSION}
+go_version=$(go version)
+build_tags=${LIBBOX_BUILD_TAGS}
+patch_sha256=$(shasum -a 256 "$OLDPWD/patches/reality-xray.patch" | awk '{print $1}')
+MANIFEST
+
+echo "Built $OUT" 
 ls -la "$OLDPWD/$OUT"
