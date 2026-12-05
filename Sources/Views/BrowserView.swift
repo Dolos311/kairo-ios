@@ -185,7 +185,8 @@ struct BrowserView: View {
             browserState.readyStages = SpaceReadyStages()
             loadError = nil
             driftedIP = nil
-            statusText = "正在启动本地安全代理…"
+            statusText = "正在检测网络边界并启动安全代理…"
+            _ = store.refreshExternalVPNCheck(for: space.id)
             CrashTrace.log("BrowserView.task start id=\(space.id.uuidString)")
             do {
                 guard space.proxyEnabled, space.proxy.kind != .none else {
@@ -351,7 +352,9 @@ struct BrowserView: View {
             }
         }
         .onChange(of: scenePhase) { _, phase in
-            guard phase == .active, space.proxyEnabled, space.proxy.kind != .none else { return }
+            guard phase == .active else { return }
+            _ = store.refreshExternalVPNCheck(for: space.id)
+            guard space.proxyEnabled, space.proxy.kind != .none else { return }
             let targetSpaceID = space.id
             let targetStoreID = space.dataStoreID
             let resolvedNode: ProxyNode? = {
