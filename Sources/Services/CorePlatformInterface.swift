@@ -234,8 +234,17 @@ final class CorePlatformInterface: NSObject, @unchecked Sendable, LibboxPlatform
     func clearDNSCache() {}
 
     func writeLog(_ message: String?) {
-        guard let message else { return }
-        print("[libbox] \(message)")
+        Self.writeSanitizedCoreLog(message, category: "runtime")
+    }
+
+    /// 内核日志可能含 URL、凭证、节点名与远端响应；生产环境静默，Debug 仅输出固定类别标记。
+    static func writeSanitizedCoreLog(_ message: String?, category: String) {
+        guard message != nil else { return }
+        #if DEBUG
+        let safeCategory = category.range(of: #"^[A-Za-z0-9_-]{1,24}$"#, options: .regularExpression) != nil
+            ? category : "runtime"
+        NSLog("[libbox:%@] message suppressed", safeCategory)
+        #endif
     }
 
     func send(_ notification: LibboxNotification?) throws {}
@@ -300,8 +309,7 @@ final class CorePlatformInterface: NSObject, @unchecked Sendable, LibboxPlatform
     func triggerNativeCrash() throws {}
 
     func writeDebugMessage(_ message: String?) {
-        guard let message else { return }
-        print("[libbox] \(message)")
+        Self.writeSanitizedCoreLog(message, category: "debug")
     }
 
     func connectSSHAgent(_ ret0_: UnsafeMutablePointer<Int32>?) throws {
