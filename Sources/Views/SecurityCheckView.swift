@@ -44,7 +44,7 @@ struct SecurityCheckView: View {
                 VStack(spacing: 16) {
                     heroCard
                     purityAndVPNCard
-                    diagnosticsCard
+                    diagnosticsEntryCard
                     secondarySection
                 }
                 .padding(.horizontal, 16)
@@ -246,9 +246,77 @@ struct SecurityCheckView: View {
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
-    // MARK: - 分项安全与代理诊断（7 项独立状态与真实修复入口）
+    // MARK: - 独立安全体检入口（点击进入专属诊断页，避免主面板拥挤）
 
-    private var diagnosticsCard: some View {
+    private var diagnosticsEntryCard: some View {
+        NavigationLink {
+            ScrollView {
+                diagnosticsDetailList
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+            }
+            .background(Color(.systemGroupedBackground))
+            .navigationTitle("7 项安全与网络体检")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        Task { await runCheck() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .disabled(loading || switchingNode || recoveringProxy)
+                }
+            }
+        } label: {
+            HStack(spacing: 12) {
+                Label("安全与网络体检（7 项）", systemImage: "checklist")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Spacer()
+                Text(diagnosticsSummaryBadge)
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(diagnosticsSummaryColor.opacity(0.14), in: Capsule())
+                    .foregroundStyle(diagnosticsSummaryColor)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(16)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var diagnosticsSummaryBadge: String {
+        if loading { return "检测中…" }
+        let statuses: [ProxyManager.HealthItemStatus] = [
+            authItemStatus,
+            vpnItemStatus,
+            layeredHealth?.coreRunning.status ?? .unknown,
+            layeredHealth?.nodeReachable.status ?? .unknown,
+            layeredHealth?.exitUsable.status ?? .unknown,
+            layeredHealth?.webKitBound.status ?? .unknown,
+            spaceConfigStatus
+        ]
+        let errorCount = statuses.filter { $0 == .error }.count
+        if errorCount > 0 { return "\(errorCount) 项异常" }
+        let warnCount = statuses.filter { $0 == .warning || $0 == .unknown }.count
+        if warnCount > 0 { return "\(warnCount) 项提示" }
+        return "全部正常"
+    }
+
+    private var diagnosticsSummaryColor: Color {
+        if loading { return .secondary }
+        let badge = diagnosticsSummaryBadge
+        if badge.contains("异常") { return .red }
+        if badge.contains("提示") { return .orange }
+        return .green
+    }
+
+    private var diagnosticsDetailList: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Label("分项安全与网络诊断", systemImage: "checklist")
