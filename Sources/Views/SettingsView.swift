@@ -74,11 +74,27 @@ struct SettingsView: View {
 /// 诊断与配置备份子页面：导出已深度脱敏的切换诊断报告与空间可迁移配置备份。
 struct DiagnosticsBackupView: View {
     @EnvironmentObject private var store: SpaceStore
+    @EnvironmentObject private var subscriptionStore: SubscriptionStore
+    @EnvironmentObject private var lockController: AppLockController
+    @EnvironmentObject private var browserState: BrowserState
     @State private var statusBanner: String?
 
     var body: some View {
         List {
             Section("诊断日志") {
+                Button("复制启动与运行参数自检日志") {
+                    let log = RuntimeAuditLog.shared.exportReport(
+                        store: store,
+                        subscriptionStore: subscriptionStore,
+                        lockController: lockController,
+                        browserState: browserState
+                    )
+                    UIPasteboard.general.setItems(
+                        [[UTType.utf8PlainText.identifier: log]],
+                        options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)]
+                    )
+                    statusBanner = "已复制启动与运行参数自检日志（已脱敏，仅限本机剪贴板，2 分钟后自动清除）"
+                }
                 Button("复制空间切换脱敏诊断报告") {
                     let report = SwitchDiagnostics.shared.exportSanitizedReport()
                     UIPasteboard.general.setItems(
