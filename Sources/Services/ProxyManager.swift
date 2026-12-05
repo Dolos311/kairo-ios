@@ -484,11 +484,12 @@ enum ProxyManager {
         let checkedAt: Date
     }
 
-    nonisolated private static func isTunnelInterfaceName(_ name: String) -> Bool {
+    nonisolated static func isTunnelInterfaceName(_ name: String) -> Bool {
         let lower = name.lowercased()
+        // iOS 蜂窝/Wi-Fi 通话（IMS/VoLTE）会常驻创建 ipsec* 接口，不视为外部 VPN；
+        // 第三方 VPN 应用在 iOS 上通常使用 utun*（或传统 ppp/tun/tap）。
         return lower.hasPrefix("utun")
             || lower.hasPrefix("ppp")
-            || lower.hasPrefix("ipsec")
             || lower.hasPrefix("tap")
             || lower.hasPrefix("tun")
     }
@@ -573,7 +574,7 @@ enum ProxyManager {
     ) -> ExternalVPNReport {
         let limitations = [
             "iOS 沙盒限制：Kairo 无法枚举、识别或关闭其他 VPN 应用。",
-            "utun 接口可能来自 iCloud 专用代理、系统服务或网络切换残留，仅作风险提示，不作为绝对判断。",
+            "已忽略系统蜂窝/Wi-Fi 通话常用的 ipsec 接口；utun 接口可能来自 iCloud 专用代理、系统服务或网络切换残留，仅作风险提示，不作为绝对判断。",
             "未发现外部 VPN 仅表示当前公开系统接口无明显异常，不代表设备绝对安全。"
         ]
 
