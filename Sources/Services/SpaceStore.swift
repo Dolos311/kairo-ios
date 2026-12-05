@@ -39,16 +39,18 @@ final class SpaceStore: ObservableObject {
     var activeSpace: Space? { spaces.first { $0.id == activeSpaceID } }
 
     private let fileURL: URL
+    private let legacyFileURL: URL?
     private let writeHandler: (Data, URL) throws -> Void
     private let readHandler: (URL) throws -> Data?
 
     init(
         fileURL: URL? = nil,
+        legacyFileURL: URL? = nil,
         writeHandler: @escaping (Data, URL) throws -> Void = { data, url in try SecureFileStore.write(data, to: url) },
         readHandler: @escaping (URL) throws -> Data? = { url in try SecureFileStore.read(from: url) }
     ) {
-        self.fileURL = fileURL ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("spaces.json")
+        self.fileURL = fileURL ?? SecureFileStore.protectedConfigURL(filename: "spaces.json")
+        self.legacyFileURL = legacyFileURL ?? (fileURL == nil ? SecureFileStore.legacyConfigURL(filename: "spaces.json") : nil)
         self.writeHandler = writeHandler
         self.readHandler = readHandler
         load()
@@ -493,7 +495,9 @@ final class SpaceStore: ObservableObject {
             activeSpaceID = backupActive
             throw error
         }
-        // 严格顺序：必须先持久化新空间列表，成功后再停止内核并清理登录/缓存数据。
+        // 严格顺序：必须先持久化新空间列表，成功后再取消恢复任务、停止内核并清理登录/缓存数据。
+        recoveryTasks[space.id]?.cancel()
+        recoveryTasks.removeValue(forKey: space.id)
         CoreManager.shared.stopCore(for: space)
         Task { await wipeSpaceData(space) }
     }
@@ -522,6 +526,9 @@ final class SpaceStore: ObservableObject {
 
     func switchTo(_ space: Space) {
         guard activeSpaceID != space.id else { return }
+        if let prevID = activeSpaceID, let prevTask = recoveryTasks.removeValue(forKey: prevID) {
+            prevTask.cancel()
+        }
         _ = SwitchDiagnostics.shared.beginSwitch(from: activeSpace, to: space)
         // 仅当目标空间不使用本地内核时关停内核；同用本地内核时由 startCore 判断是否热复用同一隧道。
         if !space.proxyEnabled || space.proxy.kind != .local {
@@ -582,8 +589,24 @@ final class SpaceStore: ObservableObject {
 
     private func load() {
         do {
-            guard let data = try readHandler(fileURL) else { return }
-            let decoded = try JSONDecoder().decode([Space].self, from: data)
+            guard let result = try SecureFileStore.loadWithRecovery(
+                primaryURL: fileURL,
+                legacyURL: legacyFileURL,
+                readHandler: readHandler,
+                writeHandler: writeHandler,
+                transform: { (items: [Space]) in
+                    items.map { item in
+                        var normalized = item
+                        normalized.setupConfirmed = true
+                        if normalized.proxy.kind == .local && normalized.proxy.localPort != CoreManager.spacePort {
+                            normalized.proxy.localPort = CoreManager.spacePort
+                        }
+                        return normalized
+                    }
+                }
+            ) else { return }
+
+            let decoded = result.value
             var needsPortMigration = false
             spaces = decoded.map { item in
                 var normalized = item
