@@ -34,8 +34,8 @@ struct SystemKeychainKeyProvider: KeychainKeyProviding {
 }
 
 /// AES-GCM encrypted persistence for app-owned configuration files.
-/// The encryption key is device-only in Keychain; failures never fall back
-/// to writing new plaintext data, and missing keys never auto-regenerate over
+/// The encryption key is device-only in Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`);
+/// failures never fall back to writing new plaintext data, and missing keys never auto-regenerate over
 /// existing encrypted files.
 enum SecureFileStore {
     private static let magic = Data("MUSESPACES1".utf8)
@@ -43,12 +43,68 @@ enum SecureFileStore {
     private static let keychainAccount = "configuration-key-v1"
     private static let ioQueue = DispatchQueue(label: "com.ema.kairo.secure-store.io")
 
+    /// 说明 `ThisDeviceOnly` Keychain 密钥与跨设备整机恢复的关系。
+    static let keychainPostureNote = "本地配置主密钥仅保存在当前设备的 Keychain（ThisDeviceOnly），不会随 iCloud 或 iTunes 整机备份迁移到新设备；跨设备迁移请使用脱敏配置备份导出/导入。"
+
+    static func protectedConfigDirectory() -> URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return appSupport.appendingPathComponent("Kairo", isDirectory: true)
+    }
+
+    static func ensureProtectedDirectory(_ dir: URL) throws {
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: dir.path) {
+            do {
+                try fm.createDirectory(
+                    at: dir,
+                    withIntermediateDirectories: true,
+                    attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+                )
+            } catch {
+                throw StoreError.writeFailed("无法创建受保护目录：\(error.localizedDescription)")
+            }
+        } else {
+            do {
+                try fm.setAttributes(
+                    [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+                    ofItemAtPath: dir.path
+                )
+            } catch {
+                throw StoreError.writeFailed("无法设置受保护目录属性：\(error.localizedDescription)")
+            }
+        }
+        var mutableDir = dir
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        do {
+            try mutableDir.setResourceValues(values)
+        } catch {
+            throw StoreError.writeFailed("无法设置目录备份排除属性：\(error.localizedDescription)")
+        }
+    }
+
+    static func protectedConfigURL(filename: String) -> URL {
+        protectedConfigDirectory().appendingPathComponent(filename, isDirectory: false)
+    }
+
+    static func legacyConfigURL(filename: String) -> URL {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        return docs.appendingPathComponent(filename, isDirectory: false)
+    }
+
+    struct RecoveryResult<T> {
+        let value: T
+        let migratedFromLegacy: Bool
+        let recoveredFromLegacy: Bool
+    }
+
     enum StoreError: LocalizedError, Equatable {
         case keychain(OSStatus)
         case keyMissing
         case invalidEnvelope
         case encryptionFailed
         case writeFailed(String)
+        case verificationFailed(String)
 
         var errorDescription: String? {
             switch self {
@@ -57,6 +113,7 @@ enum SecureFileStore {
             case .invalidEnvelope: return "本地加密数据格式无效，原文件未被覆盖。"
             case .encryptionFailed: return "本地数据加密失败，原文件未被覆盖。"
             case .writeFailed(let msg): return "本地配置文件写入失败：\(msg)"
+            case .verificationFailed(let msg): return "迁移后配置文件校验失败：\(msg)"
             }
         }
     }
@@ -96,17 +153,23 @@ enum SecureFileStore {
 
     private static func hasEncryptedCompanionFiles(near url: URL) -> Bool {
         if isEncryptedUnlocked(url) { return true }
-        let dir = url.deletingLastPathComponent()
-        for name in ["spaces.json", "subscriptions.json"] {
-            if isEncryptedUnlocked(dir.appendingPathComponent(name)) {
-                return true
+        let dirs = [
+            url.deletingLastPathComponent(),
+            protectedConfigDirectory(),
+            FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        ]
+        for dir in dirs {
+            for name in ["spaces.json", "subscriptions.json"] {
+                if isEncryptedUnlocked(dir.appendingPathComponent(name)) {
+                    return true
+                }
             }
         }
         return false
     }
 
     /// 原子加密写入：先加密再经系统原子替换写入磁盘（绝不回退明文、绝不破坏旧有效文件）。
-    /// 若密钥缺失且磁盘上已有加密配置（当前文件或同目录 spaces.json / subscriptions.json），绝不自动生成新密钥。
+    /// 若密钥缺失且磁盘上已有加密配置（当前文件或受保护目录/旧目录 companion 文件），绝不自动生成新密钥。
     static func write(_ data: Data, to url: URL, keyProvider: KeychainKeyProviding = SystemKeychainKeyProvider()) throws {
         try ioQueue.sync {
             let allowCreate = !hasEncryptedCompanionFiles(near: url)
@@ -118,15 +181,106 @@ enum SecureFileStore {
             var output = magic
             output.append(combined)
             let parent = url.deletingLastPathComponent()
-            if !FileManager.default.fileExists(atPath: parent.path) {
-                try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
-            }
+            try ensureProtectedDirectory(parent)
             do {
                 try output.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                try FileManager.default.setAttributes(
+                    [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+                    ofItemAtPath: url.path
+                )
+                var mutableURL = url
+                var values = URLResourceValues()
+                values.isExcludedFromBackup = true
+                try mutableURL.setResourceValues(values)
             } catch {
                 throw StoreError.writeFailed(error.localizedDescription)
             }
         }
+    }
+
+    /// 安全的配置加载与迁移/损坏恢复状态机：
+    /// 1. 若新主文件存在：必须同时验证加密状态、解密结果与 JSON 解码结果；若主文件仍是明文 JSON，必须先安全加密写入并回读验证全部通过后，才允许删除旧文件；
+    /// 2. 若新主文件损坏（非密钥缺失）且旧文件有效：先从旧文件解码，安全加密写入新文件并回读验证加密+解密+解码，全部通过后再清理旧文件；
+    /// 3. 密钥缺失、加密失败、回读失败或双文件均损坏时：保留旧文件（及已有加密数据）不动并抛出错误进入锁定状态。
+    static func loadWithRecovery<T: Codable>(
+        primaryURL: URL,
+        legacyURL: URL?,
+        readHandler: (URL) throws -> Data?,
+        writeHandler: (Data, URL) throws -> Void,
+        isEncryptedHandler: (URL) -> Bool = { SecureFileStore.isEncrypted($0) },
+        transform: (T) -> T = { $0 }
+    ) throws -> RecoveryResult<T>? {
+        let fm = FileManager.default
+        let primaryExists = fm.fileExists(atPath: primaryURL.path)
+        let legacyExists = legacyURL.map { fm.fileExists(atPath: $0.path) } ?? false
+
+        func writeAndVerifyEncrypted(_ value: T) throws -> T {
+            let normalized = transform(value)
+            let encoded = try JSONEncoder().encode(normalized)
+            try writeHandler(encoded, primaryURL)
+            guard isEncryptedHandler(primaryURL) else {
+                throw StoreError.verificationFailed("新主文件未处于加密状态")
+            }
+            guard let verifiedData = try readHandler(primaryURL) else {
+                throw StoreError.verificationFailed("新主文件回读为空")
+            }
+            return try JSONDecoder().decode(T.self, from: verifiedData)
+        }
+
+        if primaryExists {
+            do {
+                try ensureProtectedDirectory(primaryURL.deletingLastPathComponent())
+                guard let data = try readHandler(primaryURL) else {
+                    throw StoreError.invalidEnvelope
+                }
+                let decoded = try JSONDecoder().decode(T.self, from: data)
+                if isEncryptedHandler(primaryURL) {
+                    if let legacyURL, legacyExists {
+                        try? fm.removeItem(at: legacyURL)
+                    }
+                    return RecoveryResult(value: decoded, migratedFromLegacy: false, recoveredFromLegacy: false)
+                }
+                // 主文件是有效明文 JSON：必须先加密并回读验证成功，才能清理旧文件
+                let verified = try writeAndVerifyEncrypted(decoded)
+                if let legacyURL, legacyExists {
+                    try? fm.removeItem(at: legacyURL)
+                }
+                return RecoveryResult(value: verified, migratedFromLegacy: false, recoveredFromLegacy: false)
+            } catch let primaryError {
+                if let storeErr = primaryError as? StoreError,
+                   case .keyMissing = storeErr {
+                    throw storeErr
+                }
+                if let storeErr = primaryError as? StoreError,
+                   case .keychain = storeErr {
+                    throw storeErr
+                }
+                guard let legacyURL, legacyExists else {
+                    throw primaryError
+                }
+                // 新文件损坏且旧文件存在：尝试从旧文件恢复，绝不覆盖旧文件
+                let legacyData = try readHandler(legacyURL)
+                guard let legacyData else {
+                    throw primaryError
+                }
+                let recovered = try JSONDecoder().decode(T.self, from: legacyData)
+                let verified = try writeAndVerifyEncrypted(recovered)
+                try? fm.removeItem(at: legacyURL)
+                return RecoveryResult(value: verified, migratedFromLegacy: false, recoveredFromLegacy: true)
+            }
+        }
+
+        guard let legacyURL, legacyExists else {
+            return nil
+        }
+
+        guard let legacyData = try readHandler(legacyURL) else {
+            return nil
+        }
+        let decoded = try JSONDecoder().decode(T.self, from: legacyData)
+        let verified = try writeAndVerifyEncrypted(decoded)
+        try? fm.removeItem(at: legacyURL)
+        return RecoveryResult(value: verified, migratedFromLegacy: true, recoveredFromLegacy: false)
     }
 
     private static func encryptionKey(allowCreateIfMissing: Bool, keyProvider: KeychainKeyProviding) throws -> Data {
