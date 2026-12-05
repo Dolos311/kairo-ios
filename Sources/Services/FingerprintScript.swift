@@ -218,7 +218,7 @@ enum FingerprintScript {
         var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
         function datePartsInZone(date) {
           var dtf = new Intl.DateTimeFormat("en-US", {
-            timeZone: P.timeZone, hour12: false,
+            timeZone: P.timeZone, hour12: false, hourCycle: "h23",
             weekday: "short", month: "short", day: "2-digit",
             year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit"
           });
@@ -433,35 +433,6 @@ enum FingerprintScript {
                   }
                 } catch (_) {}
                 return orig.apply(this, args);
-              });
-            }
-            if (typeof Element !== "undefined" && Element.prototype.getBoundingClientRect) {
-              var rectDelta = (((S % 7) + 1) * 0.0001) * ((S & 2) ? 1 : -1);
-              spoofMethod(Element.prototype, "getBoundingClientRect", function(orig, args) {
-                var r = orig.apply(this, args);
-                try {
-                  if (r && typeof DOMRect === "function") {
-                    return new DOMRect(r.x + rectDelta, r.y + rectDelta, r.width, r.height);
-                  }
-                } catch (_) {}
-                return r;
-              });
-            }
-            if (typeof Range !== "undefined" && Range.prototype.getClientRects) {
-              var rangeDelta = (((S % 5) + 1) * 0.0001) * ((S & 4) ? 1 : -1);
-              spoofMethod(Range.prototype, "getClientRects", function(orig, args) {
-                var list = orig.apply(this, args);
-                try {
-                  if (list && list.length > 0 && typeof DOMRect === "function") {
-                    var arr = [];
-                    for (var ri = 0; ri < list.length; ri++) {
-                      var item = list[ri];
-                      arr.push(new DOMRect(item.x + rangeDelta, item.y + rangeDelta, item.width, item.height));
-                    }
-                    return arr;
-                  }
-                } catch (_) {}
-                return list;
               });
             }
             if (typeof AudioBuffer !== "undefined" && AudioBuffer.prototype.getChannelData) {
