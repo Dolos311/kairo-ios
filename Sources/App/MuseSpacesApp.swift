@@ -215,6 +215,7 @@ final class AppLockController: ObservableObject {
             isUnlocked = true
             lockErrorMessage = nil
             failedAttempts = 0
+            RuntimeAuditLog.shared.record(module: "AppLock", status: .ok, detail: "认证通过，应用已解锁")
         } else {
             isUnlocked = false
             failedAttempts += 1
@@ -287,8 +288,14 @@ struct MuseSpacesApp: App {
                 }
             }
             .onAppear {
+                RuntimeAuditLog.shared.record(
+                    module: "AppLaunch",
+                    status: (store.persistenceError == nil && subscriptionStore.persistenceError == nil) ? .ok : .error,
+                    detail: "spaces=\(store.spaces.count), subs=\(subscriptionStore.subscriptions.count), faceIDLock=\(faceIDLock)"
+                )
                 _ = store.refreshExternalVPNCheck()
                 if faceIDLock && !lockController.isUnlocked {
+                    RuntimeAuditLog.shared.record(module: "AppLock", status: .inactive, detail: "等待身份验证解锁后挂载主界面")
                     Task { await lockController.authenticate(faceIDLockEnabled: faceIDLock) }
                 }
             }
