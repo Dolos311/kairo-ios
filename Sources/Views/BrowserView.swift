@@ -237,6 +237,7 @@ struct BrowserView: View {
                 }
                 guard !Task.isCancelled, store.activeSpaceID == expectedSpaceID, browserState.switchGeneration == expectedGen else { return }
                 browserState.readyStages.coreReady = true
+                RuntimeAuditLog.shared.record(module: "Core", status: .ok, detail: "proxyKind=\(space.proxy.kind.rawValue) coreReady=true")
 
                 // 阶段 2：localProxyReady（绑定数据仓库代理配置）
                 statusText = "正在绑定数据仓库代理…"
@@ -248,6 +249,7 @@ struct BrowserView: View {
                     throw ProxyManager.ProxyError.proxyUnreachable("数据仓库代理绑定为空")
                 }
                 browserState.readyStages.localProxyReady = true
+                RuntimeAuditLog.shared.record(module: "WebKitProxy", status: .ok, detail: "boundCount=\(dataStore.proxyConfigurations.count) blockerEnabled=\(ContentBlocker.isEnabled)")
 
                 // 阶段 3：exitVerified（优先使用带有效期+网络监听的验证缓存，避免重复耗时全量测速）
                 let alreadyVerifiedFromOnboarding = (space.pinnedExitIP != nil && space.pinnedExitCountry != nil)
@@ -347,6 +349,7 @@ struct BrowserView: View {
                       browserState.switchGeneration == expectedGen else { return }
                 CrashTrace.log("BrowserView.task exitVerified=true")
                 browserState.readyStages.exitVerified = true
+                RuntimeAuditLog.shared.record(module: "ExitVerify", status: .ok, detail: "country=\(purity.countryCode ?? "--")")
 
             } catch {
                 guard !Task.isCancelled,
@@ -365,6 +368,7 @@ struct BrowserView: View {
                 let vpnHint = vpnReport.state == .suspected
                     ? "\n\n提示：\(vpnReport.summary)。"
                     : ""
+                RuntimeAuditLog.shared.record(module: "SpaceProxy", status: .error, detail: error.localizedDescription)
                 loadError = space.proxyEnabled
                     ? error.localizedDescription + "这个空间保持离线，不会直连。" + vpnHint
                     : "代理是关闭的，打开代理后才能联网。"
