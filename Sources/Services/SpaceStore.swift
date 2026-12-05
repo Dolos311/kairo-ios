@@ -515,12 +515,21 @@ final class SpaceStore: ObservableObject {
     @discardableResult
     func refreshExternalVPNCheck(for spaceID: UUID? = nil) -> ProxyManager.ExternalVPNReport {
         let report = ProxyManager.detectExternalVPN()
+        let previous = externalVPNReport
         externalVPNReport = report
-        SwitchDiagnostics.shared.logEvent(
-            spaceID: spaceID ?? activeSpaceID,
-            stage: "external_vpn_edge_check",
-            detail: "\(report.state.rawValue) | \(report.interfaces.joined(separator: ","))"
-        )
+        let changed: Bool
+        if let previous {
+            changed = (previous.state != report.state || previous.interfaces != report.interfaces)
+        } else {
+            changed = (report.state != .notDetected)
+        }
+        if changed {
+            SwitchDiagnostics.shared.logEvent(
+                spaceID: spaceID ?? activeSpaceID,
+                stage: "external_vpn_edge_check",
+                detail: "\(report.state.rawValue) | \(report.interfaces.joined(separator: ","))"
+            )
+        }
         return report
     }
 
