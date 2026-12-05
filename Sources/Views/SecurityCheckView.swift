@@ -1,4 +1,5 @@
 import SwiftUI
+import WebKit
 
 /// 重新设计的空间「IP 纯净度、节点与 VPN 控制」中心：
 /// - 顶部卡片：头像 + 空间名 + AI 标签 + 显眼「编辑」按钮；
@@ -13,11 +14,18 @@ struct SecurityCheckView: View {
     @EnvironmentObject private var subscriptionStore: SubscriptionStore
     @EnvironmentObject private var speedTestStore: SpeedTestStore
     @EnvironmentObject private var browserState: BrowserState
+    @EnvironmentObject private var lockController: AppLockController
+    @AppStorage("faceIDLock") private var faceIDLock = false
 
     @State private var loading = true
     @State private var switchingNode = false
+    @State private var recoveringProxy = false
     @State private var switchError: String?
     @State private var report: ProxyManager.IPPurityReport?
+    @State private var layeredHealth: ProxyManager.LayeredProxyHealthReport?
+    @State private var vpnReport: ProxyManager.ExternalVPNReport = ProxyManager.detectExternalVPN()
+    @State private var authStatus: AuthCapabilityStatus?
+    @State private var lastCheckedAt: Date?
     @State private var runtimeSelfCheck: String?
 
     // 所有次级区默认不展开
@@ -36,6 +44,7 @@ struct SecurityCheckView: View {
                 VStack(spacing: 16) {
                     heroCard
                     purityAndVPNCard
+                    diagnosticsCard
                     secondarySection
                 }
                 .padding(.horizontal, 16)
@@ -51,7 +60,7 @@ struct SecurityCheckView: View {
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
-                    .disabled(loading || switchingNode || !currentSpace.proxyEnabled)
+                    .disabled(loading || switchingNode || recoveringProxy)
                     .accessibilityLabel("重新检测")
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -197,12 +206,11 @@ struct SecurityCheckView: View {
                     }
                 }
 
-                let vpnIfaces = ProxyManager.activeSystemVPNInterfaces()
-                if !vpnIfaces.isEmpty {
+                if vpnReport.state == .suspected {
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .foregroundStyle(.orange)
-                        Text("检测到系统 VPN 正在运行（\(vpnIfaces.joined(separator: ", "))）。iOS 内核会强制让 Kairo 流量经过系统 VPN 二次转发，建议关闭系统 VPN 以免卡顿或掉线。")
+                        Text(vpnReport.summary)
                             .font(.caption)
                             .foregroundStyle(.orange)
                     }
@@ -237,6 +245,278 @@ struct SecurityCheckView: View {
         .padding(16)
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
+
+    // MARK: - 分项安全与代理诊断（7 项独立状态与真实修复入口）
+
+    private var diagnosticsCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("分项安全与网络诊断", systemImage: "checklist")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                if let lastCheckedAt {
+                    Text(Self.timeFormatter.string(from: lastCheckedAt))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Divider()
+
+            // 1. Face ID / 设备认证状态
+            diagnosticRow(
+                title: "1. Face ID / 设备认证",
+                status: authItemStatus,
+                detail: authItemDetail,
+                reason: authStatus?.biometryAvailable == false ? "将仅在不可用/未录入/锁定时回退设备密码" : nil,
+                timestamp: lastCheckedAt
+            ) {
+                if !faceIDLock {
+                    Button("开启应用锁") {
+                        faceIDLock = true
+                        lockController.syncLockPreference(true)
+                        Task { await runCheck() }
+                    }
+                    .font(.caption.weight(.medium))
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                } else {
+                    Button("测试 Face ID") {
+                        Task {
+                            let res = await lockController.verifyIdentityNow()
+                            if !res.success {
+                                switchError = res.message ?? "Face ID 验证未通过"
+                            }
+                            await runCheck()
+                        }
+                    }
+                    .font(.caption.weight(.medium))
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+            }
+
+            Divider()
+
+            // 2. 外部系统 VPN 检测
+            diagnosticRow(
+                title: "2. 外部系统 VPN 检测",
+                status: vpnItemStatus,
+                detail: vpnReport.state.rawValue,
+                reason: vpnReport.evidence.isEmpty ? vpnReport.limitations.first : vpnReport.evidence.joined(separator: "；"),
+                timestamp: vpnReport.checkedAt
+            ) {
+                Button("重新检测") {
+                    vpnReport = ProxyManager.detectExternalVPN()
+                }
+                .font(.caption.weight(.medium))
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+            if vpnReport.state == .suspected || vpnReport.state == .unknown {
+                Text(vpnReport.limitations.joined(separator: " "))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
+            Divider()
+
+            // 3. 本地 Core 状态
+            diagnosticRow(
+                title: "3. 本地 Core 状态",
+                status: layeredHealth?.coreRunning.status ?? (loading ? .unknown : .warning),
+                detail: layeredHealth?.coreRunning.detail ?? (loading ? "正在检查…" : "等待检测"),
+                reason: layeredHealth?.coreRunning.reason,
+                timestamp: layeredHealth?.coreRunning.checkedAt
+            ) {
+                if currentSpace.proxy.kind != .none && (layeredHealth?.coreRunning.status == .error || layeredHealth?.localPortReachable.status == .error) {
+                    recoveryActionButton(title: "恢复代理")
+                }
+            }
+
+            Divider()
+
+            // 4. 代理节点连接状态
+            diagnosticRow(
+                title: "4. 代理节点连接",
+                status: layeredHealth?.nodeReachable.status ?? (loading ? .unknown : .warning),
+                detail: layeredHealth?.nodeReachable.detail ?? (loading ? "正在探测…" : "等待检测"),
+                reason: layeredHealth?.nodeReachable.reason,
+                timestamp: layeredHealth?.nodeReachable.checkedAt
+            ) {
+                if layeredHealth?.nodeReachable.status == .error {
+                    Button("切换节点") {
+                        showNodeSwitcher = true
+                    }
+                    .font(.caption.weight(.medium))
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+            }
+
+            Divider()
+
+            // 5. 代理出口状态
+            diagnosticRow(
+                title: "5. 代理出口状态",
+                status: layeredHealth?.exitUsable.status ?? (loading ? .unknown : .warning),
+                detail: layeredHealth?.exitUsable.detail ?? (loading ? "正在校验…" : "等待检测"),
+                reason: layeredHealth?.exitUsable.reason,
+                timestamp: layeredHealth?.exitUsable.checkedAt
+            ) {
+                EmptyView()
+            }
+
+            Divider()
+
+            // 6. WebKit 代理绑定状态
+            diagnosticRow(
+                title: "6. WebKit 代理绑定",
+                status: layeredHealth?.webKitBound.status ?? (loading ? .unknown : .warning),
+                detail: layeredHealth?.webKitBound.detail ?? (loading ? "正在检查…" : "等待检测"),
+                reason: layeredHealth?.webKitBound.reason,
+                timestamp: layeredHealth?.webKitBound.checkedAt
+            ) {
+                if currentSpace.proxy.kind != .none && layeredHealth?.webKitBound.status != .healthy {
+                    recoveryActionButton(title: "重新绑定")
+                }
+            }
+
+            Divider()
+
+            // 7. 当前空间配置状态
+            diagnosticRow(
+                title: "7. 当前空间配置",
+                status: spaceConfigStatus,
+                detail: spaceConfigDetail,
+                reason: spaceConfigReason,
+                timestamp: lastCheckedAt
+            ) {
+                if currentSpace.proxy.kind != .none && (!currentSpace.proxyEnabled || CoreManager.shared.networkChangedSinceVerification) {
+                    recoveryActionButton(title: currentSpace.proxyEnabled ? "重新验证" : "打开代理")
+                }
+            }
+        }
+        .padding(16)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    @ViewBuilder
+    private func recoveryActionButton(title: String) -> some View {
+        Button {
+            Task { await runRecovery() }
+        } label: {
+            if recoveringProxy {
+                ProgressView().controlSize(.mini)
+            } else {
+                Text(title)
+            }
+        }
+        .font(.caption.weight(.medium))
+        .buttonStyle(.borderedProminent)
+        .controlSize(.mini)
+        .disabled(recoveringProxy || switchingNode)
+    }
+
+    private func diagnosticRow<Action: View>(
+        title: String,
+        status: ProxyManager.HealthItemStatus,
+        detail: String,
+        reason: String?,
+        timestamp: Date?,
+        @ViewBuilder action: () -> Action
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Text(title)
+                    .font(.footnote.weight(.semibold))
+                Spacer()
+                Text(status.rawValue)
+                    .font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2)
+                    .background(statusColor(status).opacity(0.14), in: Capsule())
+                    .foregroundStyle(statusColor(status))
+                action()
+            }
+            HStack {
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if let timestamp {
+                    Text(Self.timeFormatter.string(from: timestamp))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            if let reason, !reason.isEmpty {
+                Text(reason)
+                    .font(.caption2)
+                    .foregroundStyle(status == .error ? .red : .secondary)
+            }
+        }
+    }
+
+    private var authItemStatus: ProxyManager.HealthItemStatus {
+        guard let authStatus else { return .unknown }
+        if !authStatus.biometryAvailable && !authStatus.devicePasscodeAvailable { return .error }
+        if !faceIDLock { return .warning }
+        return authStatus.biometryAvailable ? .healthy : .warning
+    }
+
+    private var authItemDetail: String {
+        let lockState = faceIDLock ? "应用锁已开启" : "应用锁未开启"
+        guard let authStatus else { return "\(lockState) · 正在检测认证能力" }
+        return "\(lockState) · \(authStatus.detail)"
+    }
+
+    private var vpnItemStatus: ProxyManager.HealthItemStatus {
+        switch vpnReport.state {
+        case .notDetected: return .healthy
+        case .suspected: return .warning
+        case .unknown: return .unknown
+        }
+    }
+
+    private var spaceConfigStatus: ProxyManager.HealthItemStatus {
+        if currentSpace.proxy.kind == .none || !currentSpace.proxyEnabled { return .error }
+        if let cc = currentSpace.pinnedExitCountry, !currentSpace.fingerprint.isCoherent(with: cc) { return .error }
+        if CoreManager.shared.networkChangedSinceVerification { return .warning }
+        return .healthy
+    }
+
+    private var spaceConfigDetail: String {
+        if currentSpace.proxy.kind == .none { return "尚未绑定节点" }
+        if !currentSpace.proxyEnabled { return "代理开关已关闭（保持离线）" }
+        let label = currentSpace.proxy.nodeLabel ?? currentSpace.proxy.host ?? "已配置"
+        return "节点：\(label) · 指纹：\(currentSpace.fingerprint.timeZoneID)"
+    }
+
+    private var spaceConfigReason: String? {
+        if let cc = currentSpace.pinnedExitCountry, !currentSpace.fingerprint.isCoherent(with: cc) {
+            return "出口地区 \(cc) 与指纹时区不匹配"
+        }
+        if CoreManager.shared.networkChangedSinceVerification {
+            return "检测到网络切换，建议重新验证"
+        }
+        return nil
+    }
+
+    private func statusColor(_ status: ProxyManager.HealthItemStatus) -> Color {
+        switch status {
+        case .healthy: return .green
+        case .warning: return .orange
+        case .error: return .red
+        case .unknown: return .secondary
+        }
+    }
+
+    private static let timeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f
+    }()
 
     // MARK: - 默认折叠的次级区（切换节点支持长按测速、明细、自检）
 
@@ -526,19 +806,43 @@ struct SecurityCheckView: View {
     }
 
     private func runCheck() async {
-        guard currentSpace.proxyEnabled, currentSpace.proxy.kind != .none else {
-            loading = false
-            report = nil
-            return
-        }
         loading = true
+        authStatus = lockController.capabilityStatus()
+        vpnReport = ProxyManager.detectExternalVPN()
         await ContentBlocker.prepare()
-        let checked = await ProxyManager.checkIPPurity(proxy: currentSpace.proxy)
-        report = checked
-        if let ip = checked.exitIP {
+
+        let dataStore = WKWebsiteDataStore(forIdentifier: currentSpace.dataStoreID)
+        let coreSnap = CoreManager.shared.activeSnapshot()
+        let coreAlive = (currentSpace.proxy.kind != .local)
+            || (coreSnap.state == .running && coreSnap.ownerID == currentSpace.id)
+
+        let layered = await ProxyManager.diagnoseLayeredHealth(
+            for: currentSpace,
+            dataStore: dataStore,
+            coreAlive: coreAlive,
+            coreError: CoreManager.shared.lastError,
+            networkChanged: CoreManager.shared.networkChangedSinceVerification
+        )
+        layeredHealth = layered
+        report = layered.purityReport
+        if let checked = layered.purityReport, let ip = checked.exitIP {
             store.updatePinnedExitIP(ip, countryCode: checked.countryCode, for: currentSpace.id)
         }
+        lastCheckedAt = Date()
         loading = false
+    }
+
+    private func runRecovery() async {
+        recoveringProxy = true
+        switchError = nil
+        let result = await store.recoverProxy(for: currentSpace.id, subscriptionStore: subscriptionStore)
+        if !result.succeeded {
+            switchError = "\(result.message)（阶段：\(result.stage)）"
+        } else {
+            browserState.reload()
+        }
+        recoveringProxy = false
+        await runCheck()
     }
 
     private func switchNode(_ node: ProxyNode, subscriptionID: UUID) async {
