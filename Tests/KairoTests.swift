@@ -893,6 +893,47 @@ private final class MockKeychainProvider: KeychainKeyProviding {
         saveCount += 1
         return errSecSuccess
     }
+    func testRoutableTunnelAddressFiltersLinkLocalAndLoopback() {
+        var v4Loopback = sockaddr_in()
+        v4Loopback.sin_family = sa_family_t(AF_INET)
+        inet_pton(AF_INET, "127.0.0.1", &v4Loopback.sin_addr)
+        let isLoopbackRoutable = withUnsafePointer(to: &v4Loopback) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { ProxyManager.isRoutableTunnelAddress($0) }
+        }
+        XCTAssertFalse(isLoopbackRoutable)
+
+        var v4LinkLocal = sockaddr_in()
+        v4LinkLocal.sin_family = sa_family_t(AF_INET)
+        inet_pton(AF_INET, "169.254.10.1", &v4LinkLocal.sin_addr)
+        let isV4LLRoutable = withUnsafePointer(to: &v4LinkLocal) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { ProxyManager.isRoutableTunnelAddress($0) }
+        }
+        XCTAssertFalse(isV4LLRoutable)
+
+        var v4Tunnel = sockaddr_in()
+        v4Tunnel.sin_family = sa_family_t(AF_INET)
+        inet_pton(AF_INET, "10.0.0.2", &v4Tunnel.sin_addr)
+        let isV4TunnelRoutable = withUnsafePointer(to: &v4Tunnel) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { ProxyManager.isRoutableTunnelAddress($0) }
+        }
+        XCTAssertTrue(isV4TunnelRoutable)
+
+        var v6LinkLocal = sockaddr_in6()
+        v6LinkLocal.sin6_family = sa_family_t(AF_INET6)
+        inet_pton(AF_INET6, "fe80::1", &v6LinkLocal.sin6_addr)
+        let isV6LLRoutable = withUnsafePointer(to: &v6LinkLocal) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { ProxyManager.isRoutableTunnelAddress($0) }
+        }
+        XCTAssertFalse(isV6LLRoutable)
+
+        var v6Tunnel = sockaddr_in6()
+        v6Tunnel.sin6_family = sa_family_t(AF_INET6)
+        inet_pton(AF_INET6, "fd00::1", &v6Tunnel.sin6_addr)
+        let isV6TunnelRoutable = withUnsafePointer(to: &v6Tunnel) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { ProxyManager.isRoutableTunnelAddress($0) }
+        }
+        XCTAssertTrue(isV6TunnelRoutable)
+    }
 }
 
 private struct MockAuthEvaluator: AuthPolicyEvaluating {
@@ -926,5 +967,1476 @@ private enum XCTSerializationHelper {
     static func jsonDict(_ text: String) throws -> [String: Any] {
         let data = try XCTUnwrap(text.data(using: .utf8))
         return try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+}
+
+@MainActor
+final class KairoP0StorageTests: XCTestCase {
+    func testSecureFileStoreEncryptsAndDecryptsRoundTrip() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        let url = dir.appendingPathComponent("spaces.json")
+        let keyProvider = MockKeychainProvider(status: errSecSuccess, key: Data(repeating: 0x11, count: 32))
+        let payload = Data("{\"ok\":true}".utf8)
+
+        try SecureFileStore.write(payload, to: url, keyProvider: keyProvider)
+        XCTAssertTrue(SecureFileStore.isEncrypted(url))
+        let raw = try Data(contentsOf: url)
+        XCTAssertTrue(raw.starts(with: Data("MUSESPACES1".utf8)))
+        XCTAssertNotEqual(raw, payload)
+
+        let decrypted = try SecureFileStore.read(from: url, keyProvider: keyProvider)
+        XCTAssertEqual(decrypted, payload)
+    }
+
+    func testSecureFileStoreRejectsInvalidEnvelopeWithoutOverwriting() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        let url = dir.appendingPathComponent("spaces.json")
+        let keyProvider = MockKeychainProvider(status: errSecSuccess, key: Data(repeating: 0x12, count: 32))
+        let bad = Data("MUSESPACES1not-a-valid-sealed-box".utf8)
+        try bad.write(to: url)
+
+        XCTAssertThrowsError(try SecureFileStore.read(from: url, keyProvider: keyProvider)) { error in
+            XCTAssertEqual(error as? SecureFileStore.StoreError, .invalidEnvelope)
+        }
+        XCTAssertEqual(try Data(contentsOf: url), bad)
+    }
+
+    func testSpaceStoreMigratesLegacyPlaintextJSONToEncryptedPrimary() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        let legacyURL = dir.appendingPathComponent("legacy-spaces.json")
+        let primaryURL = dir.appendingPathComponent("primary-spaces.json")
+        let keyProvider = MockKeychainProvider(status: errSecSuccess, key: Data(repeating: 0x21, count: 32))
+
+        let space = Space(name: "P0-Plaintext")
+        let plaintext = try JSONEncoder().encode([space])
+        try plaintext.write(to: legacyURL)
+        XCTAssertFalse(SecureFileStore.isEncrypted(legacyURL))
+
+        let store = SpaceStore(
+            fileURL: primaryURL,
+            legacyFileURL: legacyURL,
+            writeHandler: { data, url in try SecureFileStore.write(data, to: url, keyProvider: keyProvider) },
+            readHandler: { url in try SecureFileStore.read(from: url, keyProvider: keyProvider) }
+        )
+
+        XCTAssertNil(store.persistenceError)
+        XCTAssertEqual(store.spaces.first?.id, space.id)
+        XCTAssertTrue(SecureFileStore.isEncrypted(primaryURL))
+        XCTAssertFalse(fm.fileExists(atPath: legacyURL.path))
+    }
+
+    func testSpaceStoreMigratesFromLegacyAndCleansUpAfterVerification() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        let legacyURL = dir.appendingPathComponent("legacy-spaces.json")
+        let primaryURL = dir.appendingPathComponent("primary-spaces.json")
+        let keyProvider = MockKeychainProvider(status: errSecSuccess, key: Data(repeating: 0x22, count: 32))
+
+        let space = Space(name: "P0-Migrate")
+        try SecureFileStore.write(try JSONEncoder().encode([space]), to: legacyURL, keyProvider: keyProvider)
+
+        let store = SpaceStore(
+            fileURL: primaryURL,
+            legacyFileURL: legacyURL,
+            writeHandler: { data, url in try SecureFileStore.write(data, to: url, keyProvider: keyProvider) },
+            readHandler: { url in try SecureFileStore.read(from: url, keyProvider: keyProvider) }
+        )
+
+        XCTAssertNil(store.persistenceError)
+        XCTAssertEqual(store.spaces.count, 1)
+        XCTAssertEqual(store.spaces.first?.id, space.id)
+        XCTAssertTrue(fm.fileExists(atPath: primaryURL.path))
+        XCTAssertFalse(fm.fileExists(atPath: legacyURL.path))
+    }
+
+    func testSpaceStoreRecoversFromValidLegacyWhenPrimaryIsCorrupted() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        let legacyURL = dir.appendingPathComponent("legacy-spaces.json")
+        let primaryURL = dir.appendingPathComponent("primary-spaces.json")
+        let keyProvider = MockKeychainProvider(status: errSecSuccess, key: Data(repeating: 0x33, count: 32))
+
+        let space = Space(name: "P0-Recover")
+        try SecureFileStore.write(try JSONEncoder().encode([space]), to: legacyURL, keyProvider: keyProvider)
+        try Data("MUSESPACES1corrupted".utf8).write(to: primaryURL)
+
+        let store = SpaceStore(
+            fileURL: primaryURL,
+            legacyFileURL: legacyURL,
+            writeHandler: { data, url in try SecureFileStore.write(data, to: url, keyProvider: keyProvider) },
+            readHandler: { url in try SecureFileStore.read(from: url, keyProvider: keyProvider) }
+        )
+
+        XCTAssertNil(store.persistenceError)
+        XCTAssertEqual(store.spaces.count, 1)
+        XCTAssertEqual(store.spaces.first?.id, space.id)
+        XCTAssertTrue(fm.fileExists(atPath: primaryURL.path))
+        XCTAssertFalse(fm.fileExists(atPath: legacyURL.path))
+    }
+
+    func testSpaceStoreRecoversAfterInterruptedMigrationRestart() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        let legacyURL = dir.appendingPathComponent("legacy-spaces.json")
+        let primaryURL = dir.appendingPathComponent("primary-spaces.json")
+        let keyProvider = MockKeychainProvider(status: errSecSuccess, key: Data(repeating: 0x34, count: 32))
+
+        let space = Space(name: "P0-Interrupted")
+        try SecureFileStore.write(try JSONEncoder().encode([space]), to: legacyURL, keyProvider: keyProvider)
+        // 模拟迁移写入中断：新文件仅写入截断的半截密文，旧文件仍完整
+        let fullLegacyBytes = try Data(contentsOf: legacyURL)
+        try fullLegacyBytes.prefix(18).write(to: primaryURL)
+
+        let restartedStore = SpaceStore(
+            fileURL: primaryURL,
+            legacyFileURL: legacyURL,
+            writeHandler: { data, url in try SecureFileStore.write(data, to: url, keyProvider: keyProvider) },
+            readHandler: { url in try SecureFileStore.read(from: url, keyProvider: keyProvider) }
+        )
+
+        XCTAssertNil(restartedStore.persistenceError)
+        XCTAssertEqual(restartedStore.spaces.first?.id, space.id)
+        XCTAssertTrue(SecureFileStore.isEncrypted(primaryURL))
+        XCTAssertFalse(fm.fileExists(atPath: legacyURL.path))
+    }
+
+    func testSpaceStoreRepeatedLaunchIsIdempotentAndPreservesData() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        let legacyURL = dir.appendingPathComponent("legacy-spaces.json")
+        let primaryURL = dir.appendingPathComponent("primary-spaces.json")
+        let keyProvider = MockKeychainProvider(status: errSecSuccess, key: Data(repeating: 0x35, count: 32))
+
+        let space = Space(name: "P0-Idempotent")
+        try SecureFileStore.write(try JSONEncoder().encode([space]), to: legacyURL, keyProvider: keyProvider)
+
+        let firstLaunch = SpaceStore(
+            fileURL: primaryURL,
+            legacyFileURL: legacyURL,
+            writeHandler: { data, url in try SecureFileStore.write(data, to: url, keyProvider: keyProvider) },
+            readHandler: { url in try SecureFileStore.read(from: url, keyProvider: keyProvider) }
+        )
+        XCTAssertEqual(firstLaunch.spaces.count, 1)
+
+        let secondLaunch = SpaceStore(
+            fileURL: primaryURL,
+            legacyFileURL: legacyURL,
+            writeHandler: { data, url in try SecureFileStore.write(data, to: url, keyProvider: keyProvider) },
+            readHandler: { url in try SecureFileStore.read(from: url, keyProvider: keyProvider) }
+        )
+        XCTAssertNil(secondLaunch.persistenceError)
+        XCTAssertEqual(secondLaunch.spaces.count, 1)
+        XCTAssertEqual(secondLaunch.spaces.first?.id, space.id)
+    }
+
+    func testSpaceStoreRollsBackAndPreservesLegacyOnWriteFailure() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        let legacyURL = dir.appendingPathComponent("legacy-spaces.json")
+        let primaryURL = dir.appendingPathComponent("primary-spaces.json")
+        let keyProvider = MockKeychainProvider(status: errSecSuccess, key: Data(repeating: 0x36, count: 32))
+
+        let space = Space(name: "P0-WriteFail")
+        try SecureFileStore.write(try JSONEncoder().encode([space]), to: legacyURL, keyProvider: keyProvider)
+
+        let store = SpaceStore(
+            fileURL: primaryURL,
+            legacyFileURL: legacyURL,
+            writeHandler: { _, _ in throw SecureFileStore.StoreError.writeFailed("disk full") },
+            readHandler: { url in try SecureFileStore.read(from: url, keyProvider: keyProvider) }
+        )
+
+        XCTAssertNotNil(store.persistenceError)
+        XCTAssertTrue(store.spaces.isEmpty)
+        XCTAssertTrue(fm.fileExists(atPath: legacyURL.path))
+    }
+
+    func testSpaceStoreKeepsLegacyWhenVerificationReadBackFails() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        let legacyURL = dir.appendingPathComponent("legacy-spaces.json")
+        let primaryURL = dir.appendingPathComponent("primary-spaces.json")
+        let keyProvider = MockKeychainProvider(status: errSecSuccess, key: Data(repeating: 0x37, count: 32))
+
+        let space = Space(name: "P0-VerifyFail")
+        try SecureFileStore.write(try JSONEncoder().encode([space]), to: legacyURL, keyProvider: keyProvider)
+
+        let store = SpaceStore(
+            fileURL: primaryURL,
+            legacyFileURL: legacyURL,
+            writeHandler: { data, url in try SecureFileStore.write(data, to: url, keyProvider: keyProvider) },
+            readHandler: { url in
+                if url == primaryURL { return nil }
+                return try SecureFileStore.read(from: url, keyProvider: keyProvider)
+            }
+        )
+
+        XCTAssertNotNil(store.persistenceError)
+        XCTAssertTrue(fm.fileExists(atPath: legacyURL.path))
+    }
+
+    func testSpaceStoreLocksAndPreservesBothFilesWhenBothAreCorrupted() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        let legacyURL = dir.appendingPathComponent("legacy-spaces.json")
+        let primaryURL = dir.appendingPathComponent("primary-spaces.json")
+        try Data("MUSESPACES1bad-legacy".utf8).write(to: legacyURL)
+        try Data("MUSESPACES1bad-primary".utf8).write(to: primaryURL)
+
+        let store = SpaceStore(fileURL: primaryURL, legacyFileURL: legacyURL)
+        XCTAssertNotNil(store.persistenceError)
+        XCTAssertTrue(store.spaces.isEmpty)
+        XCTAssertTrue(fm.fileExists(atPath: primaryURL.path))
+        XCTAssertTrue(fm.fileExists(atPath: legacyURL.path))
+    }
+
+    func testSpaceStorePreservesLegacyWhenKeychainKeyIsMissing() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        let legacyURL = dir.appendingPathComponent("legacy-spaces.json")
+        let primaryURL = dir.appendingPathComponent("primary-spaces.json")
+        let writerKey = MockKeychainProvider(status: errSecSuccess, key: Data(repeating: 0x44, count: 32))
+        let emptyKey = MockKeychainProvider(status: errSecItemNotFound, key: nil)
+
+        let space = Space(name: "P0-KeyMissing")
+        try SecureFileStore.write(try JSONEncoder().encode([space]), to: legacyURL, keyProvider: writerKey)
+
+        let store = SpaceStore(
+            fileURL: primaryURL,
+            legacyFileURL: legacyURL,
+            writeHandler: { data, url in try SecureFileStore.write(data, to: url, keyProvider: emptyKey) },
+            readHandler: { url in try SecureFileStore.read(from: url, keyProvider: emptyKey) }
+        )
+
+        XCTAssertNotNil(store.persistenceError)
+        XCTAssertTrue(fm.fileExists(atPath: legacyURL.path))
+        XCTAssertFalse(fm.fileExists(atPath: primaryURL.path))
+    }
+
+    func testProtectedConfigDirectoryExcludesFromBackup() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        try SecureFileStore.ensureProtectedDirectory(dir)
+        let values = try dir.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        XCTAssertEqual(values.isExcludedFromBackup, true)
+    }
+
+    func testCrashTraceLogLivesInApplicationSupportAndRotates() throws {
+        let fm = FileManager.default
+        let logURL = CrashTrace.logURL()
+        XCTAssertFalse(logURL.path.contains("/Documents/"))
+        XCTAssertTrue(logURL.path.contains("/Application Support/Kairo/Logs/"))
+
+        let tempDir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        let testLog = tempDir.appendingPathComponent("Kairo-trace.log")
+        let big = String(repeating: "A", count: 200)
+        CrashTrace.writeLine(big, to: testLog, maxBytes: 128)
+        CrashTrace.writeLine("reset", to: testLog, maxBytes: 128)
+        let content = try String(contentsOf: testLog, encoding: .utf8)
+        XCTAssertTrue(content.contains("reset"))
+        XCTAssertFalse(content.contains(big))
+
+        // 7 天内活跃日志不应被过期清理误删
+        CrashTrace.writeLine("active", to: testLog, maxBytes: 131_072, maxAgeSeconds: 7 * 24 * 3600, now: Date())
+        let activeContent = try String(contentsOf: testLog, encoding: .utf8)
+        XCTAssertTrue(activeContent.contains("reset"))
+        XCTAssertTrue(activeContent.contains("active"))
+    }
+
+    func testCrashTraceMigrationDoesNotOverwriteExistingNewLog() throws {
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        let target = tempDir.appendingPathComponent("new/Kairo-trace.log")
+        let legacy = tempDir.appendingPathComponent("old/Kairo-trace.log")
+        try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.createDirectory(at: legacy.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+        let newLog = "[2026-12-05T10:00:00Z] new-log-content\n"
+        let oldLog = "[2026-12-05T09:00:00Z] old-log-content\n"
+        try Data(newLog.utf8).write(to: target)
+        try Data(oldLog.utf8).write(to: legacy)
+
+        let outcome = CrashTrace.migrateLegacyLogIfNeeded(to: target, legacyURL: legacy)
+        XCTAssertEqual(outcome, .keptExistingValidTarget(cleanedLegacy: true))
+        XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), newLog)
+        XCTAssertFalse(fm.fileExists(atPath: legacy.path))
+    }
+
+    func testPrimaryPlaintextWithValidLegacyEncryptsAndVerifiesBeforeDeletingLegacy() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        let legacyURL = dir.appendingPathComponent("legacy-spaces.json")
+        let primaryURL = dir.appendingPathComponent("primary-spaces.json")
+        let keyProvider = MockKeychainProvider(status: errSecSuccess, key: Data(repeating: 0x51, count: 32))
+
+        let space = Space(name: "P0-PlaintextPrimary")
+        let json = try JSONEncoder().encode([space])
+        try json.write(to: primaryURL)
+        try SecureFileStore.write(json, to: legacyURL, keyProvider: keyProvider)
+        XCTAssertFalse(SecureFileStore.isEncrypted(primaryURL))
+
+        let store = SpaceStore(
+            fileURL: primaryURL,
+            legacyFileURL: legacyURL,
+            writeHandler: { data, url in try SecureFileStore.write(data, to: url, keyProvider: keyProvider) },
+            readHandler: { url in try SecureFileStore.read(from: url, keyProvider: keyProvider) }
+        )
+
+        XCTAssertNil(store.persistenceError)
+        XCTAssertEqual(store.spaces.first?.id, space.id)
+        XCTAssertTrue(SecureFileStore.isEncrypted(primaryURL))
+        XCTAssertFalse(fm.fileExists(atPath: legacyURL.path))
+    }
+
+    func testPrimaryPlaintextKeepsLegacyWhenEncryptionWriteFails() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        let legacyURL = dir.appendingPathComponent("legacy-spaces.json")
+        let primaryURL = dir.appendingPathComponent("primary-spaces.json")
+        let keyProvider = MockKeychainProvider(status: errSecSuccess, key: Data(repeating: 0x52, count: 32))
+
+        let space = Space(name: "P0-PlaintextWriteFail")
+        let json = try JSONEncoder().encode([space])
+        try json.write(to: primaryURL)
+        try SecureFileStore.write(json, to: legacyURL, keyProvider: keyProvider)
+
+        let store = SpaceStore(
+            fileURL: primaryURL,
+            legacyFileURL: legacyURL,
+            writeHandler: { _, _ in throw SecureFileStore.StoreError.encryptionFailed },
+            readHandler: { url in try SecureFileStore.read(from: url, keyProvider: keyProvider) }
+        )
+
+        XCTAssertNotNil(store.persistenceError)
+        XCTAssertTrue(fm.fileExists(atPath: legacyURL.path))
+    }
+
+    func testPrimaryPlaintextKeepsLegacyWhenVerificationReadBackFails() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        let legacyURL = dir.appendingPathComponent("legacy-spaces.json")
+        let primaryURL = dir.appendingPathComponent("primary-spaces.json")
+        let keyProvider = MockKeychainProvider(status: errSecSuccess, key: Data(repeating: 0x53, count: 32))
+
+        let space = Space(name: "P0-PlaintextReadBackFail")
+        let json = try JSONEncoder().encode([space])
+        try json.write(to: primaryURL)
+        try SecureFileStore.write(json, to: legacyURL, keyProvider: keyProvider)
+
+        var primaryReads = 0
+        let store = SpaceStore(
+            fileURL: primaryURL,
+            legacyFileURL: legacyURL,
+            writeHandler: { data, url in try SecureFileStore.write(data, to: url, keyProvider: keyProvider) },
+            readHandler: { url in
+                if url == primaryURL {
+                    primaryReads += 1
+                    if primaryReads >= 2 { return nil }
+                }
+                return try SecureFileStore.read(from: url, keyProvider: keyProvider)
+            }
+        )
+
+        XCTAssertNotNil(store.persistenceError)
+        XCTAssertTrue(fm.fileExists(atPath: legacyURL.path))
+    }
+
+    func testEncryptedPrimaryDoesNotReMigrateOnRepeatedLaunch() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        let primaryURL = dir.appendingPathComponent("primary-spaces.json")
+        let keyProvider = MockKeychainProvider(status: errSecSuccess, key: Data(repeating: 0x54, count: 32))
+        let space = Space(name: "P0-NoReMigrate")
+        try SecureFileStore.write(try JSONEncoder().encode([space]), to: primaryURL, keyProvider: keyProvider)
+
+        var writeCount = 0
+        let store = SpaceStore(
+            fileURL: primaryURL,
+            legacyFileURL: dir.appendingPathComponent("nonexistent.json"),
+            writeHandler: { data, url in
+                writeCount += 1
+                try SecureFileStore.write(data, to: url, keyProvider: keyProvider)
+            },
+            readHandler: { url in try SecureFileStore.read(from: url, keyProvider: keyProvider) }
+        )
+
+        XCTAssertNil(store.persistenceError)
+        XCTAssertEqual(store.spaces.first?.id, space.id)
+        XCTAssertEqual(writeCount, 0)
+    }
+
+    func testCrashTraceKeepsLegacyWhenNewLogIsEmptyOrCorrupted() throws {
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        let emptyTarget = tempDir.appendingPathComponent("empty/Kairo-trace.log")
+        let legacy1 = tempDir.appendingPathComponent("old1/Kairo-trace.log")
+        try fm.createDirectory(at: emptyTarget.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.createDirectory(at: legacy1.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: emptyTarget)
+        try Data("[2026-12-05T09:00:00Z] valid-old-log\n".utf8).write(to: legacy1)
+
+        let out1 = CrashTrace.migrateLegacyLogIfNeeded(to: emptyTarget, legacyURL: legacy1)
+        XCTAssertEqual(out1, .skippedInvalidTarget)
+        XCTAssertTrue(fm.fileExists(atPath: legacy1.path))
+
+        let badTarget = tempDir.appendingPathComponent("bad/Kairo-trace.log")
+        let legacy2 = tempDir.appendingPathComponent("old2/Kairo-trace.log")
+        try fm.createDirectory(at: badTarget.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.createDirectory(at: legacy2.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data([0xFF, 0xFE, 0xFD]).write(to: badTarget)
+        try Data("[2026-12-05T09:00:01Z] valid-old-log-2\n".utf8).write(to: legacy2)
+
+        let out2 = CrashTrace.migrateLegacyLogIfNeeded(to: badTarget, legacyURL: legacy2)
+        XCTAssertEqual(out2, .skippedInvalidTarget)
+        XCTAssertTrue(fm.fileExists(atPath: legacy2.path))
+    }
+
+    func testCrashTraceEnforcesStrictMaxBytesOnOversizedSingleLine() throws {
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        let testLog = tempDir.appendingPathComponent("Kairo-trace.log")
+        let oversized = String(repeating: "日志", count: 90_000)
+        CrashTrace.writeLine(oversized, to: testLog, maxBytes: CrashTrace.maxBytes)
+
+        let raw = try Data(contentsOf: testLog)
+        XCTAssertLessThanOrEqual(raw.count, CrashTrace.maxBytes)
+        XCTAssertNotNil(String(data: raw, encoding: .utf8))
+    }
+
+    func testSubscriptionStoreMigrationIntegrityKeyMissingCorruptionAndIdempotency() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        let keyProvider = MockKeychainProvider(status: errSecSuccess, key: Data(repeating: 0x61, count: 32))
+        let node = ProxyNode(
+            label: "US-Node-1",
+            kind: .vless,
+            host: "example.com",
+            port: 443,
+            password: "secret-uuid",
+            country: "US"
+        )
+        let sub = Subscription(
+            id: UUID(),
+            name: "TestSub",
+            url: URL(string: "https://example.com/sub")!,
+            lastUpdated: Date(),
+            nodes: [node],
+            skippedCount: 0,
+            autoUpdateHours: 12
+        )
+
+        // 1 & 2. 旧订阅迁移 + 节点凭证完整性
+        let legacy1 = dir.appendingPathComponent("legacy-sub1.json")
+        let primary1 = dir.appendingPathComponent("primary-sub1.json")
+        try SecureFileStore.write(try JSONEncoder().encode([sub]), to: legacy1, keyProvider: keyProvider)
+
+        let store1 = SubscriptionStore(
+            fileURL: primary1,
+            legacyFileURL: legacy1,
+            writeHandler: { data, url in try SecureFileStore.write(data, to: url, keyProvider: keyProvider) },
+            readHandler: { url in try SecureFileStore.read(from: url, keyProvider: keyProvider) }
+        )
+        XCTAssertNil(store1.persistenceError)
+        XCTAssertEqual(store1.subscriptions.count, 1)
+        XCTAssertEqual(store1.subscriptions.first?.nodes.first?.password, "secret-uuid")
+        XCTAssertFalse(fm.fileExists(atPath: legacy1.path))
+
+        // 5. 重复启动幂等
+        let store1Again = SubscriptionStore(
+            fileURL: primary1,
+            legacyFileURL: legacy1,
+            writeHandler: { data, url in try SecureFileStore.write(data, to: url, keyProvider: keyProvider) },
+            readHandler: { url in try SecureFileStore.read(from: url, keyProvider: keyProvider) }
+        )
+        XCTAssertNil(store1Again.persistenceError)
+        XCTAssertEqual(store1Again.subscriptions.first?.nodes.first?.label, "US-Node-1")
+
+        // 3. Keychain 密钥缺失锁定写入
+        let emptyKey = MockKeychainProvider(status: errSecItemNotFound, key: nil)
+        let lockedStore = SubscriptionStore(
+            fileURL: primary1,
+            legacyFileURL: nil,
+            writeHandler: { data, url in try SecureFileStore.write(data, to: url, keyProvider: emptyKey) },
+            readHandler: { url in try SecureFileStore.read(from: url, keyProvider: emptyKey) }
+        )
+        XCTAssertNotNil(lockedStore.persistenceError)
+        XCTAssertThrowsError(try lockedStore.saveOrThrow())
+
+        // 4. 双文件损坏保留两份文件
+        let badPrimary = dir.appendingPathComponent("bad-primary-sub.json")
+        let badLegacy = dir.appendingPathComponent("bad-legacy-sub.json")
+        try Data("MUSESPACES1bad1".utf8).write(to: badPrimary)
+        try Data("MUSESPACES1bad2".utf8).write(to: badLegacy)
+        let badStore = SubscriptionStore(fileURL: badPrimary, legacyFileURL: badLegacy)
+        XCTAssertNotNil(badStore.persistenceError)
+        XCTAssertTrue(fm.fileExists(atPath: badPrimary.path))
+        XCTAssertTrue(fm.fileExists(atPath: badLegacy.path))
+    }
+
+
+    func testCrashTraceRejectsMalformedNonTimestampedLogFiles() throws {
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        let plainTextURL = tempDir.appendingPathComponent("plain.log")
+        try Data("arbitrary readable text without timestamp\n".utf8).write(to: plainTextURL)
+        XCTAssertFalse(CrashTrace.isValidLogFile(plainTextURL))
+
+        let badTimestampURL = tempDir.appendingPathComponent("bad-ts.log")
+        try Data("[not-a-date] step\n".utf8).write(to: badTimestampURL)
+        XCTAssertFalse(CrashTrace.isValidLogFile(badTimestampURL))
+
+        let nulURL = tempDir.appendingPathComponent("nul.log")
+        try Data("[2026-12-05T10:00:00Z] step\0\n".utf8).write(to: nulURL)
+        XCTAssertFalse(CrashTrace.isValidLogFile(nulURL))
+
+        let badFirstLineMultiURL = tempDir.appendingPathComponent("bad-first-line.log")
+        try Data("arbitrary-unformatted-first-line\n[2026-12-05T10:00:01Z] step-2\n".utf8).write(to: badFirstLineMultiURL)
+        XCTAssertFalse(CrashTrace.isValidLogFile(badFirstLineMultiURL))
+
+        let validURL = tempDir.appendingPathComponent("valid.log")
+        try Data("[2026-12-05T10:00:00Z] step-1\n[2026-12-05T10:00:01Z] step-2\n".utf8).write(to: validURL)
+        XCTAssertTrue(CrashTrace.isValidLogFile(validURL))
+    }
+
+    func testCrashTraceWriteLineRefusesToAppendOrOverwriteInvalidExistingLog() throws {
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        let invalidExisting = tempDir.appendingPathComponent("invalid-existing.log")
+        let originalBytes = Data("corrupted-non-timestamped-header\n".utf8)
+        try originalBytes.write(to: invalidExisting)
+
+        let wrote = CrashTrace.writeLine("new-entry", to: invalidExisting)
+        XCTAssertFalse(wrote)
+        XCTAssertEqual(CrashTrace.lastError, .invalidTargetLog)
+        XCTAssertEqual(try Data(contentsOf: invalidExisting), originalBytes)
+    }
+
+    func testCrashTraceMigrationVerifiesExpectedContentAndPreservesLegacyOnFormatMismatch() throws {
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        // 1. 新目标为可读但非日志格式文本时，不得误删旧日志也不得覆盖新目标
+        let unreadableFormatTarget = tempDir.appendingPathComponent("bad-format/Kairo-trace.log")
+        let legacyKeep = tempDir.appendingPathComponent("old-keep/Kairo-trace.log")
+        try fm.createDirectory(at: unreadableFormatTarget.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.createDirectory(at: legacyKeep.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("readable-but-not-a-valid-log".utf8).write(to: unreadableFormatTarget)
+        try Data("[2026-12-05T10:00:00Z] keep-me\n".utf8).write(to: legacyKeep)
+
+        let skipOutcome = CrashTrace.migrateLegacyLogIfNeeded(to: unreadableFormatTarget, legacyURL: legacyKeep)
+        XCTAssertEqual(skipOutcome, .skippedInvalidTarget)
+        XCTAssertEqual(try String(contentsOf: unreadableFormatTarget, encoding: .utf8), "readable-but-not-a-valid-log")
+        XCTAssertTrue(fm.fileExists(atPath: legacyKeep.path))
+
+        // 2. 正常迁移（含超限截断）后，目标文件必须与 expectedMigratedData 完全一致
+        let targetOK = tempDir.appendingPathComponent("ok/Kairo-trace.log")
+        let legacyOK = tempDir.appendingPathComponent("old-ok/Kairo-trace.log")
+        try fm.createDirectory(at: legacyOK.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let line1 = "[2026-12-05T10:00:00Z] first-entry-should-trim\n"
+        let line2 = "[2026-12-05T10:00:01Z] second-entry-kept\n"
+        let oldData = Data((line1 + line2).utf8)
+        try oldData.write(to: legacyOK)
+        let expected = try XCTUnwrap(CrashTrace.expectedMigratedData(from: oldData, maxBytes: line2.utf8.count + 10))
+
+        let migratedOutcome = CrashTrace.migrateLegacyLogIfNeeded(to: targetOK, legacyURL: legacyOK, maxBytes: line2.utf8.count + 10)
+        XCTAssertEqual(migratedOutcome, .migrated)
+        XCTAssertEqual(try Data(contentsOf: targetOK), expected)
+        XCTAssertFalse(fm.fileExists(atPath: legacyOK.path))
+    }
+
+    func testCrashTraceProtectionFailureDoesNotSilentlySucceedOrDeleteLegacy() throws {
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        let target = tempDir.appendingPathComponent("prot/Kairo-trace.log")
+        let legacy = tempDir.appendingPathComponent("old-prot/Kairo-trace.log")
+        try fm.createDirectory(at: legacy.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("[2026-12-05T10:00:00Z] protected-check\n".utf8).write(to: legacy)
+
+        let failOutcome = CrashTrace.migrateLegacyLogIfNeeded(
+            to: target,
+            legacyURL: legacy,
+            attributeApplier: { _ in throw CrashTrace.LogError.protectionFailed("mock protection error") }
+        )
+        XCTAssertEqual(failOutcome, .failed(.protectionFailed("mock protection error")))
+        XCTAssertEqual(CrashTrace.lastError, .protectionFailed("mock protection error"))
+        XCTAssertTrue(fm.fileExists(atPath: legacy.path))
+        XCTAssertFalse(fm.fileExists(atPath: target.path))
+
+        let writeTarget = tempDir.appendingPathComponent("write-prot/Kairo-trace.log")
+        let writeOK = CrashTrace.writeLine(
+            "should-fail-protection",
+            to: writeTarget,
+            attributeApplier: { _ in throw CrashTrace.LogError.backupExclusionFailed("mock backup flag error") }
+        )
+        XCTAssertFalse(writeOK)
+        XCTAssertEqual(CrashTrace.lastError, .backupExclusionFailed("mock backup flag error"))
+    }
+
+    func testFileAndDirectoryProtectionAttributesPersistAcrossRepeatedCalls() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let configDir = base.appendingPathComponent("Kairo", isDirectory: true)
+        let logDir = configDir.appendingPathComponent("Logs", isDirectory: true)
+        defer { try? fm.removeItem(at: base) }
+
+        try SecureFileStore.ensureProtectedDirectory(configDir)
+        try SecureFileStore.ensureProtectedDirectory(configDir)
+        let dirValues = try configDir.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        XCTAssertEqual(dirValues.isExcludedFromBackup, true)
+
+        let configFile = configDir.appendingPathComponent("spaces.json")
+        let keyProvider = MockKeychainProvider(status: errSecSuccess, key: Data(repeating: 0x71, count: 32))
+        try SecureFileStore.write(Data("[]".utf8), to: configFile, keyProvider: keyProvider)
+        let fileValues = try configFile.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        XCTAssertEqual(fileValues.isExcludedFromBackup, true)
+
+        let logFile = logDir.appendingPathComponent("Kairo-trace.log")
+        CrashTrace.writeLine("protection-check", to: logFile)
+        let logDirValues = try logDir.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        let logFileValues = try logFile.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        XCTAssertEqual(logDirValues.isExcludedFromBackup, true)
+        XCTAssertEqual(logFileValues.isExcludedFromBackup, true)
+
+        #if os(iOS) && !targetEnvironment(simulator)
+        let dirProt = (try fm.attributesOfItem(atPath: configDir.path))[.protectionKey] as? FileProtectionType
+        let fileProt = (try fm.attributesOfItem(atPath: configFile.path))[.protectionKey] as? FileProtectionType
+        let logDirProt = (try fm.attributesOfItem(atPath: logDir.path))[.protectionKey] as? FileProtectionType
+        let logFileProt = (try fm.attributesOfItem(atPath: logFile.path))[.protectionKey] as? FileProtectionType
+        XCTAssertEqual(dirProt, .completeUntilFirstUserAuthentication)
+        XCTAssertEqual(fileProt, .completeUntilFirstUserAuthentication)
+        XCTAssertEqual(logDirProt, .completeUntilFirstUserAuthentication)
+        XCTAssertEqual(logFileProt, .completeUntilFirstUserAuthentication)
+        #endif
+    }
+}
+
+
+@MainActor
+final class KairoP1CoreIsolationTests: XCTestCase {
+    func testCoreManagerStopAndActiveNodeCheckRespectsEndpointSignature() {
+        let nodeA = ProxyNode(
+            id: UUID(), label: "Shared-Label", kind: .local, proto: "vless",
+            host: "a.example.com", port: 443, password: "pw-a",
+            tls: true, country: "US", needsCore: true
+        )
+        let nodeB = ProxyNode(
+            id: UUID(), label: "Shared-Label", kind: .local, proto: "vless",
+            host: "b.example.com", port: 443, password: "pw-b",
+            tls: true, country: "US", needsCore: true
+        )
+        XCTAssertNotEqual(nodeA.endpointSignature, nodeB.endpointSignature)
+        XCTAssertFalse(CoreManager.shared.isCoreActive(spaceID: UUID(), node: nodeA))
+    }
+
+    func testSpaceSwitchPreservesIsolatedStoresAndDeleteDoesNotAffectOtherSpace() async throws {
+        let store = SpaceStore(
+            fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("p1_iso_\(UUID().uuidString).json"),
+            writeHandler: { _, _ in },
+            readHandler: { _ in nil }
+        )
+        store.createSpace(name: "P1-A", emoji: "🅰️", fingerprint: .defaultEnglish(), proxy: .none, ai: .muse)
+        store.createSpace(name: "P1-B", emoji: "🅱️", fingerprint: .defaultEnglish(), proxy: .none, ai: .chatgpt)
+        let spaceA = store.spaces[0]
+        let spaceB = store.spaces[1]
+
+        let dsA = WKWebsiteDataStore(forIdentifier: spaceA.dataStoreID)
+        let dsB = WKWebsiteDataStore(forIdentifier: spaceB.dataStoreID)
+        defer {
+            dsA.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
+            dsB.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
+        }
+
+        let cookieA = try XCTUnwrap(HTTPCookie(properties: [
+            .domain: "muse.ai", .path: "/", .name: "a_tok", .value: "val_a", .secure: "TRUE"
+        ]))
+        let cookieB = try XCTUnwrap(HTTPCookie(properties: [
+            .domain: "chatgpt.com", .path: "/", .name: "b_tok", .value: "val_b", .secure: "TRUE"
+        ]))
+        await dsA.httpCookieStore.setCookie(cookieA)
+        await dsB.httpCookieStore.setCookie(cookieB)
+
+        let preCookiesA = await dsA.httpCookieStore.allCookies()
+        let preCookiesB = await dsB.httpCookieStore.allCookies()
+        XCTAssertTrue(preCookiesA.contains(where: { $0.name == "a_tok" && $0.value == "val_a" }))
+        XCTAssertFalse(preCookiesA.contains(where: { $0.name == "b_tok" }))
+        XCTAssertTrue(preCookiesB.contains(where: { $0.name == "b_tok" && $0.value == "val_b" }))
+        XCTAssertFalse(preCookiesB.contains(where: { $0.name == "a_tok" }))
+
+        store.switchTo(spaceA)
+        XCTAssertEqual(store.activeSpaceID, spaceA.id)
+        try store.deleteSpaceOrThrow(spaceB)
+        XCTAssertEqual(store.spaces.map(\.id), [spaceA.id])
+
+        let cookiesA = await dsA.httpCookieStore.allCookies()
+        XCTAssertTrue(cookiesA.contains(where: { $0.name == "a_tok" && $0.value == "val_a" }))
+        XCTAssertFalse(cookiesA.contains(where: { $0.name == "b_tok" }))
+    }
+
+
+    func testCoreManagerReloadFailureSetsFailedStateAndStopResetsKeepAlive() async {
+        let space = Space(name: "CoreFail", emoji: "💥", fingerprint: .defaultEnglish(), proxy: .none, ai: .muse)
+        let badNode = ProxyNode(
+            id: UUID(), label: "BadProto", kind: .local, proto: "unsupported_proto",
+            host: "bad.example.com", port: 443, password: "pw",
+            tls: true, country: "US", needsCore: true
+        )
+        let genBefore = CoreManager.shared.keepAliveGeneration
+        do {
+            try await CoreManager.shared.startCore(for: space, node: badNode)
+            XCTFail("Expected startCore to fail on unsupported protocol")
+        } catch {
+            if case .failed = CoreManager.shared.state {
+                // expected
+            } else {
+                XCTFail("Expected CoreState.failed, got \(CoreManager.shared.state)")
+            }
+            XCTAssertNotNil(CoreManager.shared.lastError)
+            XCTAssertNil(CoreManager.shared.activeNodeSnapshot())
+            XCTAssertFalse(CoreManager.shared.isCoreActive(spaceID: space.id, node: badNode))
+        }
+
+        CoreManager.shared.stopSpaceCore()
+        XCTAssertEqual(CoreManager.shared.state, .stopped)
+        XCTAssertGreaterThan(CoreManager.shared.keepAliveGeneration, genBefore)
+    }
+
+    func testWebViewFactoryVerifyBindingRejectsMismatchedSpaceID() {
+        let space = Space(name: "BindCheck", emoji: "🔒", fingerprint: .defaultEnglish(), proxy: .none, ai: .muse)
+        let webView = WebViewFactory.makeWebView(for: space)
+        XCTAssertTrue(WebViewFactory.verifyBinding(webView, expected: space.dataStoreID))
+        XCTAssertFalse(WebViewFactory.verifyBinding(webView, expected: UUID()))
+    }
+}
+
+
+@MainActor
+final class KairoP2NetworkSecurityTests: XCTestCase {
+    func testProxyConfigurationsDisableFailoverAndRejectInvalidPorts() throws {
+        XCTAssertThrowsError(try ProxyManager.proxyConfigurations(for: .none))
+        XCTAssertThrowsError(try ProxyManager.proxyConfigurations(for: ProxyConfig(kind: .http, host: "127.0.0.1", port: 0)))
+        XCTAssertThrowsError(try ProxyManager.proxyConfigurations(for: ProxyConfig(kind: .socks5, host: "127.0.0.1", port: 65536)))
+
+        let localConfigs = try ProxyManager.proxyConfigurations(for: ProxyConfig(kind: .local, localPort: CoreManager.spacePort))
+        XCTAssertEqual(localConfigs.count, 1)
+        XCTAssertFalse(localConfigs[0].allowFailover)
+
+        let httpConfigs = try ProxyManager.proxyConfigurations(for: ProxyConfig(kind: .http, host: "127.0.0.1", port: 8080))
+        XCTAssertEqual(httpConfigs.count, 1)
+        XCTAssertFalse(httpConfigs[0].allowFailover)
+
+        let socksConfigs = try ProxyManager.proxyConfigurations(for: ProxyConfig(kind: .socks5, host: "127.0.0.1", port: 1080))
+        XCTAssertEqual(socksConfigs.count, 1)
+        XCTAssertFalse(socksConfigs[0].allowFailover)
+    }
+
+    func testSpeedTesterHttpLatencyRejectsEmptyProxyConfigsFailClosed() async {
+        let ms = await SpeedTester.httpLatency(proxyConfigs: [], timeout: 1)
+        XCTAssertNil(ms)
+    }
+
+    func testSingBoxConfigUsesProxyDNSForBrowsingAndProxyAsFinalOutbound() throws {
+        let node = ProxyNode(
+            id: UUID(), label: "P2-DNS", kind: .local, proto: "trojan",
+            host: "dns-check.example.com", port: 443, password: "pw",
+            tls: true, country: "US", needsCore: true
+        )
+        let browsingJSON = try SingBoxConfig.build(node: node, localPort: CoreManager.spacePort, forSpeedTest: false)
+        let browsingObj = try XCTSerializationHelper.jsonDict(browsingJSON)
+        let dns = browsingObj["dns"] as? [String: Any]
+        let route = browsingObj["route"] as? [String: Any]
+        XCTAssertEqual(dns?["final"] as? String, "proxy-dns")
+        XCTAssertEqual(route?["final"] as? String, "proxy")
+        let servers = dns?["servers"] as? [[String: Any]] ?? []
+        let proxyDNS = servers.first(where: { ($0["tag"] as? String) == "proxy-dns" })
+        let proxyDNSBak = servers.first(where: { ($0["tag"] as? String) == "proxy-dns-bak" })
+        XCTAssertEqual(proxyDNS?["type"] as? String, "https")
+        XCTAssertEqual(proxyDNS?["server"] as? String, "1.1.1.1")
+        XCTAssertEqual(proxyDNS?["detour"] as? String, "proxy")
+        XCTAssertEqual(proxyDNSBak?["type"] as? String, "https")
+        XCTAssertEqual(proxyDNSBak?["server"] as? String, "1.0.0.1")
+        XCTAssertEqual(proxyDNSBak?["detour"] as? String, "proxy")
+    }
+
+    func testHealthCheckFailureFailsClosedOnUnreachableOrNoneProxy() async {
+        let noneFailure = await ProxyManager.healthCheckFailure(proxy: .none, urlString: "https://muse.ai/")
+        XCTAssertNotNil(noneFailure)
+
+        let deadProxy = ProxyConfig(kind: .http, host: "127.0.0.1", port: 59994)
+        let deadFailure = await ProxyManager.healthCheckFailure(proxy: deadProxy, urlString: "https://muse.ai/")
+        XCTAssertNotNil(deadFailure)
+    }
+
+    func testSubscriptionRedirectGuardAllowsSameHTTPSHostAndPort() {
+        let guardObj = SubscriptionRedirectGuard(allowedHost: "sub.example.com", allowedPort: nil, maximumBytes: 1024)
+        let req = URLRequest(url: URL(string: "https://sub.example.com/v2/list")!)
+        XCTAssertNotNil(guardObj.validateRedirectRequest(req))
+        XCTAssertFalse(guardObj.didRejectRedirect)
+    }
+
+    func testSubscriptionRedirectGuardRejectsDifferentHost() {
+        let guardObj = SubscriptionRedirectGuard(allowedHost: "sub.example.com", allowedPort: nil, maximumBytes: 1024)
+        let req = URLRequest(url: URL(string: "https://evil.example.net/v2/list")!)
+        XCTAssertNil(guardObj.validateRedirectRequest(req))
+        XCTAssertTrue(guardObj.didRejectRedirect)
+    }
+
+    func testSubscriptionRedirectGuardRejectsDifferentPort() {
+        let guardObj = SubscriptionRedirectGuard(allowedHost: "sub.example.com", allowedPort: 8443, maximumBytes: 1024)
+        let req = URLRequest(url: URL(string: "https://sub.example.com:9443/v2/list")!)
+        XCTAssertNil(guardObj.validateRedirectRequest(req))
+        XCTAssertTrue(guardObj.didRejectRedirect)
+    }
+
+    func testSubscriptionRedirectGuardRejectsHTTPDowngrade() {
+        let guardObj = SubscriptionRedirectGuard(allowedHost: "sub.example.com", allowedPort: nil, maximumBytes: 1024)
+        let req = URLRequest(url: URL(string: "http://sub.example.com/v2/list")!)
+        XCTAssertNil(guardObj.validateRedirectRequest(req))
+        XCTAssertTrue(guardObj.didRejectRedirect)
+    }
+
+    func testSubscriptionRedirectGuardRejectsEmbeddedCredentials() {
+        let guardObj = SubscriptionRedirectGuard(allowedHost: "sub.example.com", allowedPort: nil, maximumBytes: 1024)
+        let req = URLRequest(url: URL(string: "https://user:secret@sub.example.com/v2/list")!)
+        XCTAssertNil(guardObj.validateRedirectRequest(req))
+        XCTAssertTrue(guardObj.didRejectRedirect)
+    }
+}
+
+
+@MainActor
+final class KairoP3FingerprintTests: XCTestCase {
+    func testFingerprintScriptRemovesDOMRectPerturbationAndDefaultsCanvasFarblingOff() {
+        let space = Space(name: "FP2", emoji: "🧬")
+        XCTAssertFalse(space.canvasFarbling)
+
+        let scriptDefault = FingerprintScript.source(for: space.fingerprint, seed: 0)
+        XCTAssertFalse(scriptDefault.contains("getBoundingClientRect"))
+        XCTAssertFalse(scriptDefault.contains("getClientRects"))
+
+        let scriptSeeded = FingerprintScript.source(for: space.fingerprint, seed: space.identitySeed)
+        XCTAssertFalse(scriptSeeded.contains("getBoundingClientRect"))
+        XCTAssertFalse(scriptSeeded.contains("getClientRects"))
+        XCTAssertTrue(scriptSeeded.contains("getImageData"))
+    }
+
+    func testDefaultUserAgentUsesStandardizedWKWebViewTemplateWithoutDeviceProbing() {
+        XCTAssertEqual(UserAgentTemplatePolicy.defaultKind, .wkWebView)
+        let def = FingerprintProfile.defaultEnglish()
+        XCTAssertEqual(def.userAgentKind, .wkWebView)
+        XCTAssertEqual(def.userAgent, UserAgentTemplatePolicy.standardizedWKWebViewTemplate)
+        XCTAssertFalse(def.userAgent.contains("Version/"))
+        XCTAssertFalse(def.userAgent.contains("Safari/"))
+        XCTAssertEqual(def.platform, "iPhone")
+        XCTAssertEqual(def.language, "en-US")
+    }
+
+    func testSafariAndWKWebViewModesAreDistinctAndDoNotDeriveSafariVersionFromIOSVersion() {
+        let wkUA = UserAgentTemplatePolicy.userAgent(for: .wkWebView)
+        let safariUA = UserAgentTemplatePolicy.userAgent(for: .safari)
+        XCTAssertNotEqual(wkUA, safariUA)
+        XCTAssertFalse(wkUA.contains("Version/"))
+        XCTAssertFalse(wkUA.contains("Safari/"))
+        XCTAssertTrue(safariUA.contains("CPU iPhone OS 18_7 like Mac OS X"))
+        XCTAssertTrue(safariUA.contains("Version/18.6"))
+        XCTAssertFalse(safariUA.contains("Version/18.7"))
+        XCTAssertTrue(safariUA.contains("Safari/604.1"))
+    }
+
+    func testFirstSpaceCreationAndRegionSwitchWorkSynchronouslyWithoutProbingOrUnsupportedRegions() {
+        let firstUS = FingerprintProfile.random(region: .us, screenSize: (393, 852))
+        let switchedJP = FingerprintProfile.random(region: .jp, screenSize: (393, 852))
+        XCTAssertEqual(firstUS.timeZoneID, "America/New_York")
+        XCTAssertEqual(switchedJP.timeZoneID, "Asia/Tokyo")
+        XCTAssertEqual(firstUS.userAgent, switchedJP.userAgent)
+        XCTAssertTrue(AIRegionPolicy.isSupportedFingerprint(timeZoneID: firstUS.timeZoneID, locale: firstUS.locale, language: firstUS.language))
+        XCTAssertTrue(AIRegionPolicy.isSupportedFingerprint(timeZoneID: switchedJP.timeZoneID, locale: switchedJP.locale, language: switchedJP.language))
+
+        // 即使外部传入不支持的语言或地区，也不会生成 zh-CN 或受限地区默认配置
+        let guarded = FingerprintProfile.defaultEnglish(locale: "zh-CN", language: "zh-CN", timeZoneID: "Asia/Shanghai")
+        XCTAssertEqual(guarded.locale, "en-US")
+        XCTAssertEqual(guarded.language, "en-US")
+        XCTAssertEqual(guarded.timeZoneID, "America/New_York")
+    }
+
+    func testMultiSpaceUserAgentIsolationAndManualUAStickinessAcrossRestart() throws {
+        var spaceA = Space(name: "SpaceA", emoji: "🅰️", fingerprint: FingerprintProfile.defaultEnglish(userAgentKind: .wkWebView), proxy: .none)
+        var spaceB = Space(name: "SpaceB", emoji: "🅱️", fingerprint: FingerprintProfile.defaultEnglish(userAgentKind: .safari), proxy: .none)
+        let customUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CustomKairo/1.0"
+        spaceB.fingerprint.userAgent = customUA
+
+        let encoded = try JSONEncoder().encode([spaceA, spaceB])
+        let decoded = try JSONDecoder().decode([Space].self, from: encoded)
+        XCTAssertEqual(decoded.count, 2)
+        XCTAssertEqual(decoded[0].fingerprint.userAgent, UserAgentTemplatePolicy.standardizedWKWebViewTemplate)
+        XCTAssertEqual(decoded[0].fingerprint.userAgentKind, .wkWebView)
+        XCTAssertEqual(decoded[1].fingerprint.userAgent, customUA)
+        XCTAssertEqual(decoded[1].fingerprint.userAgentKind, .safari)
+    }
+
+    func testLegacyCodableFingerprintWithoutUserAgentKindDecodesSafely() throws {
+        let legacyJSON = """
+        {
+          "locale": "en-US",
+          "language": "en-US",
+          "timeZoneID": "America/New_York",
+          "userAgent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Mobile/15E148 Safari/604.1",
+          "platform": "iPhone",
+          "screenWidth": 393,
+          "screenHeight": 852,
+          "devicePixelRatio": 3.0,
+          "webGLVendor": "Apple Inc.",
+          "webGLRenderer": "Apple GPU",
+          "hardwareConcurrency": 6,
+          "deviceMemoryGB": 8,
+          "webRTCBlocked": true
+        }
+        """.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(FingerprintProfile.self, from: legacyJSON)
+        XCTAssertEqual(decoded.userAgentKind, .safari)
+        XCTAssertEqual(decoded.timeZoneID, "America/New_York")
+        XCTAssertEqual(decoded.locale, "en-US")
+    }
+
+    func testFingerprintAuditCompareDetectsWebRTCGPCAndUserAgentKindMismatches() {
+        let profile = FingerprintProfile.defaultEnglish(userAgentKind: .wkWebView)
+        let safariMismatchedUA = UserAgentTemplatePolicy.userAgent(for: .safari)
+        let json = """
+        {
+          "userAgent": "\(safariMismatchedUA)",
+          "platform": "iPhone",
+          "language": "en-US",
+          "timeZone": "America/New_York",
+          "screenWidth": 393,
+          "screenHeight": 852,
+          "colorDepth": 24,
+          "hardwareConcurrency": 6,
+          "maxTouchPoints": 5,
+          "webGLVendor": "Apple Inc.",
+          "webGLRenderer": "Apple GPU",
+          "protoThrows": true,
+          "dtfOk": true,
+          "webrtc": "function",
+          "webtransport": "undefined",
+          "battery": "undefined",
+          "globalPrivacyControl": false
+        }
+        """
+        let mismatches = FingerprintAudit.compare(jsonString: json, expected: profile)
+        XCTAssertTrue(mismatches.contains(where: { $0.field == "RTCPeerConnection" }))
+        XCTAssertTrue(mismatches.contains(where: { $0.field == "globalPrivacyControl" }))
+        XCTAssertTrue(mismatches.contains(where: { $0.field == "userAgentKind" }))
+    }
+}
+
+
+@MainActor
+final class KairoP4SentinelTests: XCTestCase {
+    func testExternalVPNDiagnosticEventClassificationRespectsActualState() {
+        let notDetectedDetail = "\(ProxyManager.ExternalVPNState.notDetected.rawValue) | en0"
+        XCTAssertEqual(
+            SentinelCenter.classifyDiagnosticEvent(stage: "external_vpn_edge_check", detail: notDetectedDetail),
+            .healthy
+        )
+
+        let suspectedDetail = "\(ProxyManager.ExternalVPNState.suspected.rawValue) | utun3"
+        XCTAssertEqual(
+            SentinelCenter.classifyDiagnosticEvent(stage: "external_vpn_edge_check", detail: suspectedDetail),
+            .warning
+        )
+
+        let unknownDetail = "\(ProxyManager.ExternalVPNState.unknown.rawValue) | "
+        XCTAssertEqual(
+            SentinelCenter.classifyDiagnosticEvent(stage: "external_vpn_edge_check", detail: unknownDetail),
+            .unknown
+        )
+    }
+
+    func testSentinelRemoteProxyPortUsesProbeInsteadOfAssumingReachable() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("sentinel-remote-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = SpaceStore(spacesFileURL: tempDir.appendingPathComponent("spaces.json"))
+        let subStore = SubscriptionStore(fileURL: tempDir.appendingPathComponent("subs.json"))
+        let remoteSpace = Space(
+            name: "RemoteHTTP", emoji: "🌐",
+            proxy: ProxyConfig(kind: .http, host: "198.51.100.10", port: 8080, country: "US")
+        )
+        store.spaces = [remoteSpace]
+        store.activeSpaceID = remoteSpace.id
+
+        let ds = WKWebsiteDataStore(forIdentifier: remoteSpace.dataStoreID)
+        ds.proxyConfigurations = try ProxyManager.proxyConfigurations(for: remoteSpace.proxy)
+
+        let unreachableSnapshot = await SentinelCenter.shared.runLocalAudit(
+            store: store,
+            subscriptionStore: subStore,
+            spacesURL: tempDir.appendingPathComponent("spaces.json"),
+            subscriptionsURL: tempDir.appendingPathComponent("subs.json"),
+            logURL: tempDir.appendingPathComponent("trace.log"),
+            remotePortProbe: { _, _ in false }
+        )
+        XCTAssertEqual(unreachableSnapshot.spaceSummaries.first?.portStatus, .error)
+
+        let unknownSnapshot = await SentinelCenter.shared.runLocalAudit(
+            store: store,
+            subscriptionStore: subStore,
+            spacesURL: tempDir.appendingPathComponent("spaces.json"),
+            subscriptionsURL: tempDir.appendingPathComponent("subs.json"),
+            logURL: tempDir.appendingPathComponent("trace.log"),
+            remotePortProbe: { _, _ in nil }
+        )
+        XCTAssertEqual(unknownSnapshot.spaceSummaries.first?.portStatus, .unknown)
+
+        let reachableSnapshot = await SentinelCenter.shared.runLocalAudit(
+            store: store,
+            subscriptionStore: subStore,
+            spacesURL: tempDir.appendingPathComponent("spaces.json"),
+            subscriptionsURL: tempDir.appendingPathComponent("subs.json"),
+            logURL: tempDir.appendingPathComponent("trace.log"),
+            remotePortProbe: { _, _ in true }
+        )
+        XCTAssertEqual(reachableSnapshot.spaceSummaries.first?.portStatus, .healthy)
+    }
+
+    func testProxyConfigurationsVerificationPublicAPIBoundariesAndUnconfirmedSameHostPortTypes() throws {
+        let httpProxy = ProxyConfig(kind: .http, host: "198.51.100.40", port: 8080, country: "US")
+        let socksProxy = ProxyConfig(kind: .socks5, host: "198.51.100.40", port: 8080, country: "US")
+        let httpConfigs = try ProxyManager.proxyConfigurations(for: httpProxy)
+        let socksConfigs = try ProxyManager.proxyConfigurations(for: socksProxy)
+
+        // 1. 公开字段均匹配时返回 .unconfirmed，绝不伪造 .verified
+        if case .unconfirmed = ProxyManager.verifyProxyConfigurations(actual: httpConfigs, expected: httpConfigs, proxy: httpProxy) {
+        } else {
+            XCTFail("Expected .unconfirmed for identical public ProxyConfiguration fields")
+        }
+
+        // 2. 同主机同端口但 HTTP vs SOCKS5 类型不同：因公开 API 无法读取协议类型且 debugDescription 不得单独决定 .mismatch，返回 .unconfirmed
+        if case .unconfirmed = ProxyManager.verifyProxyConfigurations(actual: socksConfigs, expected: httpConfigs, proxy: httpProxy) {
+        } else {
+            XCTFail("Expected .unconfirmed when only non-public type differs and debugDescription is non-authoritative")
+        }
+
+        // 3. allowFailover 不一致 -> .mismatch
+        var failoverConfig = httpConfigs[0]
+        failoverConfig.allowFailover = true
+        if case .mismatch = ProxyManager.verifyProxyConfigurations(actual: [failoverConfig], expected: httpConfigs, proxy: httpProxy) {
+        } else {
+            XCTFail("Expected .mismatch when allowFailover is true")
+        }
+
+        // 4. matchDomains 不一致 -> .mismatch
+        var scopedConfig = httpConfigs[0]
+        scopedConfig.matchDomains = ["example.com"]
+        if case .mismatch = ProxyManager.verifyProxyConfigurations(actual: [scopedConfig], expected: httpConfigs, proxy: httpProxy) {
+        } else {
+            XCTFail("Expected .mismatch when matchDomains differs")
+        }
+
+        // 5. excludedDomains 不一致 -> .mismatch
+        var excludedConfig = httpConfigs[0]
+        excludedConfig.excludedDomains = ["internal.local"]
+        if case .mismatch = ProxyManager.verifyProxyConfigurations(actual: [excludedConfig], expected: httpConfigs, proxy: httpProxy) {
+        } else {
+            XCTFail("Expected .mismatch when excludedDomains differs")
+        }
+
+        // 6. 配置数量不一致 -> .mismatch
+        if case .mismatch = ProxyManager.verifyProxyConfigurations(actual: httpConfigs + httpConfigs, expected: httpConfigs, proxy: httpProxy) {
+        } else {
+            XCTFail("Expected .mismatch when configuration count differs")
+        }
+    }
+
+    func testSentinelCenterAndDiagnoseLayeredHealthMapBindingResultsConsistently() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("sentinel-wk-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = SpaceStore(spacesFileURL: tempDir.appendingPathComponent("spaces.json"))
+        let subStore = SubscriptionStore(fileURL: tempDir.appendingPathComponent("subs.json"))
+
+        var uninitializedInactive = Space(
+            name: "ColdSpace", emoji: "🧊",
+            proxy: ProxyConfig(kind: .http, host: "198.51.100.20", port: 8080, country: "US")
+        )
+        uninitializedInactive.lastUsedAt = nil
+        uninitializedInactive.pinnedExitIP = nil
+        uninitializedInactive.lastAppliedNode = nil
+
+        var boundSpace = Space(
+            name: "BoundSpace", emoji: "🛡️",
+            proxy: ProxyConfig(kind: .http, host: "198.51.100.25", port: 8080, country: "US")
+        )
+        boundSpace.lastUsedAt = Date()
+
+        var failoverMismatchSpace = Space(
+            name: "FailoverSpace", emoji: "⚠️",
+            proxy: ProxyConfig(kind: .http, host: "198.51.100.30", port: 8080, country: "US")
+        )
+        failoverMismatchSpace.lastUsedAt = Date()
+
+        let dsCold = WKWebsiteDataStore(forIdentifier: uninitializedInactive.dataStoreID)
+        dsCold.proxyConfigurations = []
+
+        let dsBound = WKWebsiteDataStore(forIdentifier: boundSpace.dataStoreID)
+        dsBound.proxyConfigurations = try ProxyManager.proxyConfigurations(for: boundSpace.proxy)
+
+        let dsFailover = WKWebsiteDataStore(forIdentifier: failoverMismatchSpace.dataStoreID)
+        var badFailover = try ProxyManager.proxyConfigurations(for: failoverMismatchSpace.proxy)
+        badFailover[0].allowFailover = true
+        dsFailover.proxyConfigurations = badFailover
+
+        store.spaces = [uninitializedInactive, boundSpace, failoverMismatchSpace]
+        store.activeSpaceID = boundSpace.id
+
+        let snapshot = await SentinelCenter.shared.runLocalAudit(
+            store: store,
+            subscriptionStore: subStore,
+            spacesURL: tempDir.appendingPathComponent("spaces.json"),
+            subscriptionsURL: tempDir.appendingPathComponent("subs.json"),
+            logURL: tempDir.appendingPathComponent("trace.log"),
+            remotePortProbe: { _, _ in true }
+        )
+
+        let coldSummary = snapshot.spaceSummaries.first(where: { $0.id == uninitializedInactive.id })
+        let boundSummary = snapshot.spaceSummaries.first(where: { $0.id == boundSpace.id })
+        let mismatchSummary = snapshot.spaceSummaries.first(where: { $0.id == failoverMismatchSpace.id })
+        XCTAssertEqual(coldSummary?.webKitBoundStatus, .unknown)
+        XCTAssertEqual(coldSummary?.webKitBindingLabel, "未初始化（冷空间）")
+        XCTAssertEqual(boundSummary?.webKitBoundStatus, .unknown)
+        XCTAssertEqual(boundSummary?.webKitBindingLabel, "已配置（系统 API 无法确认）")
+        XCTAssertEqual(mismatchSummary?.webKitBoundStatus, .error)
+        XCTAssertEqual(mismatchSummary?.webKitBindingLabel, "检测到配置不匹配")
+
+        let layeredBound = await ProxyManager.diagnoseLayeredHealth(
+            for: boundSpace, dataStore: dsBound, coreAlive: true, coreError: nil, networkChanged: false
+        )
+        XCTAssertEqual(layeredBound.webKitBound.status, .unknown)
+
+        let layeredFailover = await ProxyManager.diagnoseLayeredHealth(
+            for: failoverMismatchSpace, dataStore: dsFailover, coreAlive: true, coreError: nil, networkChanged: false
+        )
+        XCTAssertEqual(layeredFailover.webKitBound.status, .error)
+    }
+
+    func testSentinelStorageCheckVerifiesRealDecryptionBeyondMagicHeader() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("sentinel-store-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let spacesURL = tempDir.appendingPathComponent("spaces.json")
+        let subsURL = tempDir.appendingPathComponent("subs.json")
+        var forged = Data("KENCv1".utf8)
+        forged.append(Data(repeating: 0xAB, count: 32))
+        try forged.write(to: spacesURL)
+
+        let store = SpaceStore(spacesFileURL: spacesURL)
+        let subStore = SubscriptionStore(fileURL: subsURL)
+
+        let corruptSnapshot = await SentinelCenter.shared.runLocalAudit(
+            store: store,
+            subscriptionStore: subStore,
+            spacesURL: spacesURL,
+            subscriptionsURL: subsURL,
+            logURL: tempDir.appendingPathComponent("trace.log"),
+            spaceReadHandler: { _ in throw SecureFileStore.StoreError.corruptData }
+        )
+        XCTAssertEqual(corruptSnapshot.storageCheck.status, .error)
+
+        let keychainUnavailableSnapshot = await SentinelCenter.shared.runLocalAudit(
+            store: store,
+            subscriptionStore: subStore,
+            spacesURL: spacesURL,
+            subscriptionsURL: subsURL,
+            logURL: tempDir.appendingPathComponent("trace.log"),
+            spaceReadHandler: { _ in throw SecureFileStore.StoreError.keychainUnavailable(-25308) }
+        )
+        XCTAssertEqual(keychainUnavailableSnapshot.storageCheck.status, .unknown)
+
+        let validSnapshot = await SentinelCenter.shared.runLocalAudit(
+            store: store,
+            subscriptionStore: subStore,
+            spacesURL: spacesURL,
+            subscriptionsURL: subsURL,
+            logURL: tempDir.appendingPathComponent("trace.log"),
+            spaceReadHandler: { _ in [] }
+        )
+        XCTAssertEqual(validSnapshot.storageCheck.status, .healthy)
+    }
+
+    func testSentinelEventAggregationDeduplicatesAndExcludesNotDetectedVPN() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("sentinel-ev-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = SpaceStore(spacesFileURL: tempDir.appendingPathComponent("spaces.json"))
+        let subStore = SubscriptionStore(fileURL: tempDir.appendingPathComponent("subs.json"))
+        SwitchDiagnostics.shared.logEvent(
+            spaceID: nil,
+            stage: "external_vpn_edge_check",
+            detail: "\(ProxyManager.ExternalVPNState.notDetected.rawValue) | en0"
+        )
+
+        let snapshot = await SentinelCenter.shared.runLocalAudit(
+            store: store,
+            subscriptionStore: subStore,
+            spacesURL: tempDir.appendingPathComponent("spaces.json"),
+            subscriptionsURL: tempDir.appendingPathComponent("subs.json"),
+            logURL: tempDir.appendingPathComponent("trace.log")
+        )
+        let falseVPNAlarms = snapshot.recentEvents.filter {
+            $0.category == "external_vpn_edge_check" && $0.summary.contains(ProxyManager.ExternalVPNState.notDetected.rawValue)
+        }
+        XCTAssertTrue(falseVPNAlarms.isEmpty)
+        XCTAssertLessThanOrEqual(snapshot.recentEvents.count, 20)
+        let uniqueIDs = Set(snapshot.recentEvents.map(\.id))
+        XCTAssertEqual(uniqueIDs.count, snapshot.recentEvents.count)
+    }
+
+    // MARK: - 第二批审计修复回归测试
+
+    func testSingBoxConfigFallsBackToHostWhenSNIIsEmptyString() throws {
+        let trojan = ProxyNode(
+            id: UUID(), label: "US-Trojan-EmptySNI", kind: .local, proto: "trojan",
+            host: "trojan.example.com", port: 443, password: "secret",
+            tls: true, country: "US", needsCore: true, sni: ""
+        )
+        let trojanObj = try XCTSerializationHelper.jsonDict(try SingBoxConfig.build(node: trojan, localPort: CoreManager.spacePort))
+        let trojanOut = try XCTUnwrap((trojanObj["outbounds"] as? [[String: Any]])?.first(where: { $0["tag"] as? String == "proxy" }))
+        let trojanTLS = try XCTUnwrap(trojanOut["tls"] as? [String: Any])
+        XCTAssertEqual(trojanTLS["server_name"] as? String, "trojan.example.com")
+
+        let anytls = ProxyNode(
+            id: UUID(), label: "US-AnyTLS-EmptySNI", kind: .local, proto: "anytls",
+            host: "anytls.example.com", port: 443, password: "secret",
+            tls: true, country: "US", needsCore: true, sni: "   "
+        )
+        let anytlsObj = try XCTSerializationHelper.jsonDict(try SingBoxConfig.build(node: anytls, localPort: CoreManager.spacePort))
+        let anytlsOut = try XCTUnwrap((anytlsObj["outbounds"] as? [[String: Any]])?.first(where: { $0["tag"] as? String == "proxy" }))
+        let anytlsTLS = try XCTUnwrap(anytlsOut["tls"] as? [String: Any])
+        XCTAssertEqual(anytlsTLS["server_name"] as? String, "anytls.example.com")
+
+        let vless = ProxyNode(
+            id: UUID(), label: "US-VLESS-EmptySNI", kind: .local, proto: "vless",
+            host: "vless.example.com", port: 443, uuid: "11111111-1111-1111-1111-111111111111",
+            tls: true, country: "US", needsCore: true, sni: ""
+        )
+        let vlessObj = try XCTSerializationHelper.jsonDict(try SingBoxConfig.build(node: vless, localPort: CoreManager.spacePort))
+        let vlessOut = try XCTUnwrap((vlessObj["outbounds"] as? [[String: Any]])?.first(where: { $0["tag"] as? String == "proxy" }))
+        let vlessTLS = try XCTUnwrap(vlessOut["tls"] as? [String: Any])
+        XCTAssertEqual(vlessTLS["server_name"] as? String, "vless.example.com")
+    }
+
+    func testSubscriptionParserRejectsInvalidPortsEmptyHostsAndMissingCredentials() throws {
+        // 1. URI 链接：端口越界、空 UUID、空密码均应被跳过
+        let rawLinks = [
+            "vless://@us.example.com:443?security=tls#EmptyUUID",
+            "vless://11111111-1111-1111-1111-111111111111@us.example.com:70000?security=tls#BadPort",
+            "trojan://@us.example.com:443#EmptyTrojanPass",
+            "anytls://@us.example.com:443#EmptyAnyTLSPass",
+            "trojan://validpass@us.example.com:443?sni=us.example.com#ValidTrojan",
+        ].joined(separator: "\n")
+        let linkResult = try SubscriptionParser.parse(Data(rawLinks.utf8))
+        XCTAssertEqual(linkResult.nodes.map(\.label), ["ValidTrojan"])
+        XCTAssertEqual(linkResult.skipped.count, 4)
+
+        // 2. Clash YAML：端口 0、缺少 uuid/password 均应进入 skipped
+        let clashYAML = """
+        proxies:
+          - name: BadPort
+            type: trojan
+            server: us1.example.com
+            port: 0
+            password: secret
+          - name: MissingUUID
+            type: vless
+            server: us2.example.com
+            port: 443
+          - name: MissingPassword
+            type: anytls
+            server: us3.example.com
+            port: 443
+          - name: ValidNode
+            type: trojan
+            server: us4.example.com
+            port: 443
+            password: secret
+        """
+        let clashResult = SubscriptionParser.parseClashYAML(clashYAML)
+        XCTAssertEqual(clashResult.nodes.map(\.label), ["ValidNode"])
+        XCTAssertEqual(clashResult.skipped.count, 3)
+
+        // 3. sing-box JSON：端口越界与缺少凭据均应进入 skipped
+        let singBoxJSON = """
+        {
+          "outbounds": [
+            { "type": "vless", "tag": "BadPort", "server": "us.example.com", "server_port": 65536, "uuid": "11111111-1111-1111-1111-111111111111" },
+            { "type": "trojan", "tag": "NoPass", "server": "us.example.com", "server_port": 443, "password": "" },
+            { "type": "trojan", "tag": "Good", "server": "us.example.com", "server_port": 443, "password": "secret" }
+          ]
+        }
+        """
+        let sbResult = try SubscriptionParser.parseSingBox(Data(singBoxJSON.utf8))
+        XCTAssertEqual(sbResult.nodes.map(\.label), ["Good"])
+        XCTAssertEqual(sbResult.skipped.count, 2)
+    }
+
+    func testSpaceBackupDecodeRejectsUnsupportedSchemaDangerousURLAndRestrictedRegion() throws {
+        let validSpace = Space(name: "Valid US", emoji: "🛡️", fingerprint: .defaultEnglish(), ai: .chatgpt)
+        let validData = try SpaceBackupService.exportJSON(spaces: [validSpace], appVersion: "0.7.9")
+        let validObj = try XCTSerializationHelper.jsonDict(String(decoding: validData, as: UTF8.self))
+
+        // 1. 不支持的 schemaVersion
+        var badVersion = validObj
+        badVersion["schemaVersion"] = 99
+        let badVersionData = try JSONSerialization.data(withJSONObject: badVersion)
+        XCTAssertThrowsError(try SpaceBackupService.decodeSpaces(from: badVersionData))
+
+        // 2. 注入 javascript: 危险首页 URL
+        var badURLObj = validObj
+        var spacesArr = try XCTUnwrap(badURLObj["spaces"] as? [[String: Any]])
+        spacesArr[0]["homepageURL"] = "javascript:alert(1)"
+        badURLObj["spaces"] = spacesArr
+        let badURLData = try JSONSerialization.data(withJSONObject: badURLObj)
+        XCTAssertThrowsError(try SpaceBackupService.decodeSpaces(from: badURLData))
+
+        // 3. 空白名称
+        var emptyNameObj = validObj
+        var emptyNameSpaces = try XCTUnwrap(emptyNameObj["spaces"] as? [[String: Any]])
+        emptyNameSpaces[0]["name"] = "   "
+        emptyNameObj["spaces"] = emptyNameSpaces
+        let emptyNameData = try JSONSerialization.data(withJSONObject: emptyNameObj)
+        XCTAssertThrowsError(try SpaceBackupService.decodeSpaces(from: emptyNameData))
+
+        // 4. 受限地区时区
+        var restrictedTZObj = validObj
+        var restrictedSpaces = try XCTUnwrap(restrictedTZObj["spaces"] as? [[String: Any]])
+        var fp = try XCTUnwrap(restrictedSpaces[0]["fingerprint"] as? [String: Any])
+        fp["timeZoneID"] = "Asia/Shanghai"
+        restrictedSpaces[0]["fingerprint"] = fp
+        restrictedTZObj["spaces"] = restrictedSpaces
+        let restrictedTZData = try JSONSerialization.data(withJSONObject: restrictedTZObj)
+        XCTAssertThrowsError(try SpaceBackupService.decodeSpaces(from: restrictedTZData))
+    }
+
+    func testBrowserStateLoadRejectsNonHTTPSchemes() {
+        let state = BrowserState()
+        state.urlString = "https://muse.ai/"
+        state.load(urlString: "javascript:alert(1)")
+        XCTAssertEqual(state.urlString, "https://muse.ai/")
+        state.load(urlString: "file:///etc/passwd")
+        XCTAssertEqual(state.urlString, "https://muse.ai/")
+    }
+
+    func testCorePlatformInterfaceThreadSafeLifecycleWithoutActiveMonitor() throws {
+        let platform = CorePlatformInterface()
+        XCTAssertThrowsError(try platform.getInterfaces())
+        XCTAssertNoThrow(try platform.closeDefaultInterfaceMonitor(nil))
+        XCTAssertNoThrow(try platform.closeDefaultInterfaceMonitor(nil))
+    }
+
+    // MARK: - v0.8.0-beta 用户启动与交互路径测试
+
+    func testAppLockStartsLockedOnColdLaunchAndUnlocksWhenDisabled() {
+        let lock = AppLockController(faceIDLockEnabled: true)
+        XCTAssertFalse(lock.isUnlocked)
+        lock.syncLockPreference(false)
+        XCTAssertTrue(lock.isUnlocked)
+    }
+
+    func testBrowserStatePrepareForSpaceSwitchResetsStagesAndURL() {
+        let state = BrowserState()
+        state.readyStages = SpaceReadyStages(coreReady: true, localProxyReady: true, exitVerified: true, pageReady: true, chatTransportReady: true)
+        state.sessionIssue = "old issue"
+        state.blockedAI = "ChatGPT"
+        state.prepareForSpaceSwitch(homepageURL: "https://claude.ai/")
+        XCTAssertEqual(state.readyStages, SpaceReadyStages())
+        XCTAssertNil(state.sessionIssue)
+        XCTAssertNil(state.blockedAI)
+        XCTAssertEqual(state.urlString, "https://claude.ai/")
+    }
+
+    func testSpaceBackupDefaultVersionIs080Beta() throws {
+        let space = Space(name: "BetaSpace", emoji: "🚀", fingerprint: .defaultEnglish(), ai: .muse)
+        let data = try SpaceBackupService.exportJSON(spaces: [space])
+        let obj = try XCTSerializationHelper.jsonDict(String(decoding: data, as: UTF8.self))
+        XCTAssertEqual(obj["appVersion"] as? String, "0.8.0-beta")
     }
 }
