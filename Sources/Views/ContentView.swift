@@ -255,6 +255,12 @@ struct ContentView: View {
             }
         }
         .environmentObject(browserState)
+        .task(id: "\(store.activeSpaceID?.uuidString ?? "none")-\(browserState.readyStages.exitVerified)") {
+            guard let space = store.activeSpace,
+                  browserState.readyStages.exitVerified else { return }
+            let node = resolveNode(for: space)
+            await speedTestStore.measureActiveProxyLatency(for: space, node: node)
+        }
         .sheet(isPresented: $showSettings) {
             SettingsView()
                 .environmentObject(store)
@@ -300,25 +306,29 @@ struct ContentView: View {
 
     private func statusSummary(for space: Space, node: ProxyNode?) -> (color: UIColor, title: String) {
         guard space.proxyEnabled, space.proxy.kind != .none else {
-            return (.systemRed, "已关闭 VPN")
+            return (.systemRed, "已关闭代理")
         }
+        let key = node?.id ?? space.id
         let speedText: String
         let dotColor: UIColor
-        if let node, let res = speedTestStore.results[node.id] {
+        if let res = speedTestStore.results[key] {
             switch res {
             case .ms(let ms):
                 speedText = "\(ms) ms"
                 dotColor = ms < 300 ? .systemGreen : (ms <= 800 ? .systemYellow : .systemRed)
             case .testing:
-                speedText = "测速中"
+                speedText = "-- ms"
                 dotColor = .systemYellow
             case .failed:
                 speedText = "超时"
                 dotColor = .systemRed
             }
+        } else if browserState.readyStages.canMountWebView {
+            speedText = "-- ms"
+            dotColor = .systemGray
         } else {
-            speedText = "在线"
-            dotColor = .systemGreen
+            speedText = "连接中"
+            dotColor = .systemYellow
         }
 
         let cc = (space.pinnedExitCountry ?? space.proxy.country)?.uppercased()
