@@ -26,7 +26,7 @@ struct SystemKeychainKeyProvider: KeychainKeyProviding {
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
             kSecValueData as String: key
         ]
         return SecItemAdd(add as CFDictionary, nil)
@@ -100,6 +100,7 @@ enum SecureFileStore {
 
     enum StoreError: LocalizedError, Equatable {
         case keychain(OSStatus)
+        case keychainUnavailable(OSStatus)
         case keyMissing
         case invalidEnvelope
         case encryptionFailed
@@ -109,6 +110,7 @@ enum SecureFileStore {
         var errorDescription: String? {
             switch self {
             case .keychain(let status): return "无法安全读取本地密钥（Keychain：\(status)）"
+            case .keychainUnavailable(_): return "设备当前处于锁定状态，请解锁后重试。"
             case .keyMissing: return "本地加密密钥缺失，但检测到已有加密配置。为防止覆盖原有数据，已停止生成新密钥并锁定写入。"
             case .invalidEnvelope: return "本地加密数据格式无效，原文件未被覆盖。"
             case .encryptionFailed: return "本地数据加密失败，原文件未被覆盖。"
@@ -137,6 +139,14 @@ enum SecureFileStore {
                 throw StoreError.invalidEnvelope
             }
         }
+    }
+
+    /// 将已存在的敏感临时文件或目录标记为不纳入设备备份。
+    static func protectTransientFile(_ url: URL) throws {
+        var mutableURL = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try mutableURL.setResourceValues(values)
     }
 
     static func isEncrypted(_ url: URL) -> Bool {
@@ -287,6 +297,9 @@ enum SecureFileStore {
         let loaded = keyProvider.loadKey(service: keychainService, account: keychainAccount)
         if loaded.status == errSecSuccess, let key = loaded.data, key.count == 32 {
             return key
+        }
+        if loaded.status == errSecInteractionNotAllowed {
+            throw StoreError.keychainUnavailable(loaded.status)
         }
         guard loaded.status == errSecItemNotFound else { throw StoreError.keychain(loaded.status) }
         guard allowCreateIfMissing else { throw StoreError.keyMissing }
