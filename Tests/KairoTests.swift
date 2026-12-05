@@ -724,6 +724,11 @@ final class KairoTests: XCTestCase {
         )
         let unknownReport = ProxyManager.evaluateExternalVPN(snapshot: unknownSnap)
         XCTAssertEqual(unknownReport.state, .unknown)
+
+        XCTAssertFalse(ProxyManager.isTunnelInterfaceName("ipsec2"))
+        XCTAssertFalse(ProxyManager.isTunnelInterfaceName("ipsec3"))
+        XCTAssertTrue(ProxyManager.isTunnelInterfaceName("utun4"))
+        XCTAssertTrue(ProxyManager.isTunnelInterfaceName("ppp0"))
     }
 
     func testRecoverProxyWhenAlreadyEnabledStillVerifiesAndFailsClosed() async throws {
@@ -2180,6 +2185,26 @@ final class KairoP4SentinelTests: XCTestCase {
         let mismatchSummary = snapshot.spaceSummaries.first(where: { $0.id == failoverMismatchSpace.id })
         XCTAssertEqual(coldSummary?.webKitBoundStatus, .unknown)
         XCTAssertEqual(coldSummary?.webKitBindingLabel, "未初始化（冷空间）")
+
+        var usedInactive = Space(
+            name: "UsedInactive", emoji: "🌙",
+            proxy: ProxyConfig(kind: .http, host: "198.51.100.22", port: 8080, country: "US")
+        )
+        usedInactive.lastUsedAt = Date()
+        let dsUsedInactive = WKWebsiteDataStore(forIdentifier: usedInactive.dataStoreID)
+        dsUsedInactive.proxyConfigurations = []
+        store.spaces.append(usedInactive)
+        let snapshot2 = await SentinelCenter.shared.runLocalAudit(
+            store: store,
+            subscriptionStore: subStore,
+            spacesURL: tempDir.appendingPathComponent("spaces.json"),
+            subscriptionsURL: tempDir.appendingPathComponent("subs.json"),
+            logURL: tempDir.appendingPathComponent("trace.log"),
+            remotePortProbe: { _, _ in true }
+        )
+        let usedInactiveSummary = snapshot2.spaceSummaries.first(where: { $0.id == usedInactive.id })
+        XCTAssertEqual(usedInactiveSummary?.webKitBoundStatus, .unknown)
+        XCTAssertEqual(usedInactiveSummary?.webKitBindingLabel, "未在当前会话激活")
         XCTAssertEqual(boundSummary?.webKitBoundStatus, .unknown)
         XCTAssertEqual(boundSummary?.webKitBindingLabel, "已配置（系统 API 无法确认）")
         XCTAssertEqual(mismatchSummary?.webKitBoundStatus, .error)
@@ -2460,5 +2485,22 @@ final class KairoP4SentinelTests: XCTestCase {
         let route = try XCTUnwrap(spaceObj["route"] as? [String: Any])
         let rules = try XCTUnwrap(route["rules"] as? [[String: Any]])
         XCTAssertTrue(rules.contains(where: { ($0["ip_is_private"] as? Bool) == true && ($0["action"] as? String) == "reject" }))
+    }
+
+    func testRuntimeAuditLogExportsModulesAndSanitizesSecrets() {
+        let log = RuntimeAuditLog.shared
+        log.resetForTesting()
+        log.record(module: "SpaceProxy", status: .error, detail: "connect failed https://sub.example.com/api?token=supersecret123")
+
+        let store = SpaceStore()
+        let subStore = SubscriptionStore()
+        let lock = AppLockController(faceIDLockEnabled: false)
+        let bs = BrowserState()
+        let report = log.exportReport(store: store, subscriptionStore: subStore, lockController: lock, browserState: bs)
+
+        XCTAssertTrue(report.contains("=== Kairo 启动与运行参数自检日志 ==="))
+        XCTAssertTrue(report.contains("[1. 模块生效与健康状态]"))
+        XCTAssertTrue(report.contains("[ERR] SpaceProxy:"))
+        XCTAssertFalse(report.contains("supersecret123"))
     }
 }
