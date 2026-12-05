@@ -155,7 +155,7 @@ private struct SubscriptionDetailView: View {
                     .font(.footnote).foregroundStyle(.secondary)
             }
             ForEach(liveSubscription.nodes) { node in
-                let isCurrent = store.activeSpace?.proxy.nodeLabel == node.label
+                let isCurrent = store.activeSpace?.proxy.subscriptionID == subscription.id.uuidString && store.activeSpace?.proxy.nodeLabel == node.label
                 let isSwitching = switchingNodeID == node.id
                 let regionSupported = AIRegionPolicy.isSupported(countryCode: node.country)
                 Button {
