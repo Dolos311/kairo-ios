@@ -7,7 +7,7 @@ enum CrashTrace {
     static let maxAgeSeconds: TimeInterval = 7 * 24 * 3600
 
     private static let queue = DispatchQueue(label: "com.ema.kairo.trace")
-    private(set) static var lastError: LogError?
+    nonisolated(unsafe) private(set) static var lastError: LogError?
 
     enum LogError: LocalizedError, Equatable {
         case invalidLegacyLog
