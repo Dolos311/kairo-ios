@@ -1,5 +1,36 @@
 # Changelog
 
+## v0.7.6 (2026-12-05) — 全链路审计冲突修复与纵深防御加固
+
+- **修复内容拦截与引导登录冲突**：`OnboardingLoginView` 对齐 `ContentBlocker.hasAuthConflict()`，开启轻量追踪器拦截后仍可正常创建新空间；并在提交保存时同步写入 `lastAppliedNode` 快照，取消引导时自动恢复原活动空间的本地 Core。
+- **修复编辑空间竞态与锚定残留**：`CreateSpaceView` 更换 AI 时改为先完成 `changeAI` 数据清理后再 `switchTo`；更换节点时自动清空旧 `pinnedExitIP` / `pinnedExitCountry` 并更新 `lastAppliedNode`。
+- **修复内核启停并发撕裂**：`CoreManager` 引入 `coreOperationEpoch` 代际校验，防止 `stopCore` / `stopSpaceCore` 与挂起中的 `startCore` 产生状态撕裂。
+- **修复浏览器代际与降级绕过隐患**：`BrowserState` 新增 `proxyAttemptGeneration` 隔离后台快检任务与「重新打开代理」；HTTP 降级拦截改为按 `host + path` 去重；去追踪参数重写请求保留 `Accept-Language` 对齐；`WebContent` 进程终止先校验/恢复代理再重载；定期清理 `KairoDownloads` 过期临时文件。
+- **底层门禁与认证体验优化**：`WebViewFactory.makeWebView` 增加 `space.proxyEnabled` 底层硬校验；冷启动应用锁不可用时去重失败计数；设置页开启应用锁前预检设备认证能力并即时核验；清理 `SettingsView` 多余环境注入、`SubscriptionStore.directNodes` 与 `SpacesView` 死分支。
+- **版本号更新**：应用版本 0.7.6 / Build 76。
+
+## v0.7.5 (2026-12-05) — 核心问题修复与安全架构加固
+
+- **Face ID 生物识别优先认证**：`SystemAuthEvaluator` 优先调用 `.deviceOwnerAuthenticationWithBiometrics` 弹出面容 ID，仅在生物识别不可用、未录入、被锁定或用户主动选择回退时才使用系统设备密码；用户取消或验证失败严格保持 Fail-Closed，绝不误解锁。
+- **外部系统 VPN 谨慎检测**：`ProxyManager.detectExternalVPN()` 结合 `CFNetworkCopySystemProxySettings`、`getifaddrs()` 活跃隧道接口与全局代理设置，严格区分「未发现外部 VPN」「疑似存在外部 VPN」「检测信息不足，无法确认」，明确披露 iOS 沙盒与 iCloud 专用代理等边界限制。
+- **长时静默代理恢复与「重新打开代理」真修复**：`SpaceStore.recoverProxy(for:subscriptionStore:)` 提供并发去重的独立空间恢复入口；修复 `BrowserView`「重新打开代理」仅切换开关而不触发重建的问题，并支持 `lastAppliedNode` 本地快照兜底与前台恢复自动探测重载。
+- **分项安全与网络诊断重构**：`SecurityCheckView` 主面板拆分为 7 项独立状态（Face ID/设备认证、外部 VPN、本地 Core、代理节点、代理出口、WebKit 绑定、当前空间配置），展示状态徽章、失败原因、检查时间与真实可执行的修复入口。
+- **多空间隔离与并发保护**：修复与恢复单一空间时绝不触碰其他空间的 `WKWebsiteDataStore`、Cookie、登录态与指纹；任何恢复失败保持空间离线（绝不直连）。
+- **版本号更新**：应用版本 0.7.5 / Build 75。
+
+## v0.7.4 (2026-12-05) — 悬浮球交互修复与订阅下载加固
+- **悬浮球边界与拖动重做**（`ContentView.swift` / `FloatingOrbLayout.swift`）：从右上角 HStack + offset 改为基于实际控件尺寸的 GeometryReader 定位；按控件完整宽高计算边界，左右边缘均保留 12 pt 安全间距，左侧不再被错误的固定 140 pt 偏移限制；拖动使用同时手势，不再以高优先级手势抢占 Menu 点按；拖动跟手且无动画延迟，松手后自动吸附到最近的左右边缘，位置继续通过 AppStorage 保存。
+- **悬浮球边界单元测试**（`KairoTests.swift`）：新增左右边界、完整控件不裁切和垂直边界测试。
+- **订阅下载过程大小限制**（`ProxyManager.swift`）：保留临时文件下载以避免在主线程逐字节拼接大 Data，但新增 `URLSessionDownloadDelegate` 实时监控已写入字节；超过 10 MiB 立即取消下载任务；完成后再次检查实际文件大小；保留 HTTPS、同主机 HTTPS 重定向、无 Cookie、无缓存和状态码校验；对 Content-Length 只做提前拒绝，不把它作为唯一限制依据。
+- **订阅体积边界测试**（`KairoTests.swift`）：覆盖空响应、1 byte、恰好 10 MiB 和超过 10 MiB 的边界。
+- **版本号更新**：应用版本 0.7.4 / Build 74。
+
+### v0.7.4 后续功能方向（本版本不冒进合入）
+- 临时空间：独立数据仓库、退出时清理、可选设备认证；必须先完成删除/崩溃恢复测试。
+- 站点级 Shields：按站点控制追踪器拦截、HTTPS 升级和权限提示，提供一键临时放行与恢复。
+- 命令面板 / 液态玻璃扇形快捷菜单：从 GlassFan 的 press-drag-release 交互获得灵感，优先解决单手操作效率，不直接复制实现。
+- 空间关系：研究 Crest Sub-Spaces 的共享登录态模型，但必须保持默认完全隔离，用户显式创建共享组才允许共享数据。
+
 ## v0.7.3 (2026-12-03) — 最终数据安全与发布质量修复
 - **P0 持久化顺序修复**（`SpaceStore.swift`）：`deleteSpaceOrThrow` / `deleteSpace` 与 `changeAIOrThrow` / `changeAI` 改为先通过 `saveOrThrow()` 持久化并支持内存回滚，确认落盘成功后再停止内核或清理 `WKWebsiteDataStore` 登录数据；`createSpace` / `commitSpace` / `updateSpace` / `setProxyEnabled` 写入失败亦回滚内存状态。
 - **P0 代理节点快照回滚**（`Space.swift` / `SpaceStore.swift` / `SpaceBackupService.swift`）：为 `Space` 新增 `lastAppliedNode` 快照字段，并在备份导出中保持脱敏排除；`applyProxy` 失败时即使未传 `previousNode` 或订阅已刷新/删除，仍可精确恢复最后一次成功应用的真实旧节点。
