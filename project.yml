@@ -42,6 +42,7 @@ targets:
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
         UIUserInterfaceStyle: Automatic
+        NSFaceIDUsageDescription: "使用面容 ID 解锁 Kairo 以保护独立空间与对话隐私。"
         # 浏览器必须能打开用户输入的 http:// 网址——iOS 的 ATS
         # （App Transport Security）默认会拦掉所有明文 http 请求，
         # 包括 URLSession 发的测速探针。v0.3.6 把测速探针改成
