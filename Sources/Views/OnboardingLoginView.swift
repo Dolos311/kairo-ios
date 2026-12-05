@@ -289,9 +289,9 @@ struct OnboardingLoginView: View {
             }
             alignedSpace = workingSpace
             await ContentBlocker.prepare()
-            guard SingBoxConfig.blockedSuffixes.isEmpty && ContentBlocker.cachedRuleList == nil else {
+            guard SingBoxConfig.blockedSuffixes.isEmpty && !ContentBlocker.hasAuthConflict() else {
                 CoreManager.shared.stopCore(for: draftSpace)
-                stage = .failed("检测到残留的规则拦截列表，已中止加载以防登录异常。")
+                stage = .failed("检测到与 AI 登录域冲突的拦截规则，已中止加载以防登录异常。")
                 return
             }
             let dataStore = WKWebsiteDataStore(forIdentifier: draftSpace.dataStoreID)
@@ -314,6 +314,12 @@ struct OnboardingLoginView: View {
         finalized.setupConfirmed = true
         finalized.pinnedExitIP = purityReport?.exitIP
         finalized.pinnedExitCountry = purityReport?.countryCode?.uppercased()
+        if finalized.proxy.kind == .local,
+           let subID = UUID(uuidString: finalized.proxy.subscriptionID ?? ""),
+           let label = finalized.proxy.nodeLabel,
+           let node = subscriptionStore.node(subscriptionID: subID, label: label) {
+            finalized.lastAppliedNode = node
+        }
         let currentURL = browserState.urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         if !currentURL.isEmpty {
             finalized.lastURL = currentURL
