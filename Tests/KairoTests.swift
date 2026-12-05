@@ -2433,10 +2433,32 @@ final class KairoP4SentinelTests: XCTestCase {
         XCTAssertEqual(state.urlString, "https://claude.ai/")
     }
 
-    func testSpaceBackupDefaultVersionIs080Beta() throws {
+    func testSpaceBackupDefaultVersionIs081() throws {
         let space = Space(name: "BetaSpace", emoji: "🚀", fingerprint: .defaultEnglish(), ai: .muse)
         let data = try SpaceBackupService.exportJSON(spaces: [space])
         let obj = try XCTSerializationHelper.jsonDict(String(decoding: data, as: UTF8.self))
-        XCTAssertEqual(obj["appVersion"] as? String, "0.8.0-beta")
+        XCTAssertEqual(obj["appVersion"] as? String, "0.8.1")
+    }
+
+    func testAIRegionPolicyDetectsExtendedRestrictedAliasesAndAllowsUntagged() {
+        XCTAssertEqual(AIRegionPolicy.inferCountry(from: "Node-zhcn-01", host: "example.com"), "CN")
+        XCTAssertEqual(AIRegionPolicy.inferCountry(from: "Node-zhhk-02", host: "example.com"), "HK")
+        XCTAssertEqual(AIRegionPolicy.inferCountry(from: "Node-moc-03", host: "example.com"), "MO")
+        XCTAssertTrue(AIRegionPolicy.isSupported(countryCode: nil))
+        XCTAssertFalse(AIRegionPolicy.isSupported(countryCode: "CN"))
+        XCTAssertFalse(AIRegionPolicy.isSupported(countryCode: "HK"))
+    }
+
+    func testSingBoxConfigRejectsPrivateIPsInBrowsingMode() throws {
+        let node = ProxyNode(
+            id: UUID(), label: "US-Trojan", kind: .local, proto: "trojan",
+            host: "node.example.com", port: 443, password: "secret",
+            tls: true, country: "US", needsCore: true
+        )
+        let spaceJSON = try SingBoxConfig.build(node: node, localPort: CoreManager.spacePort, forSpeedTest: false)
+        let spaceObj = try XCTSerializationHelper.jsonDict(spaceJSON)
+        let route = try XCTUnwrap(spaceObj["route"] as? [String: Any])
+        let rules = try XCTUnwrap(route["rules"] as? [[String: Any]])
+        XCTAssertTrue(rules.contains(where: { ($0["ip_is_private"] as? Bool) == true && ($0["action"] as? String) == "reject" }))
     }
 }
