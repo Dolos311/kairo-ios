@@ -178,5 +178,22 @@ final class SpeedTestStore: ObservableObject {
             await test(node: node)
         }
     }
+
+    /// 真实测量当前活动空间正在使用的代理延迟（经实际代理配置发起轻量 HTTPS 探针，绝不造假）。
+    func measureActiveProxyLatency(for space: Space, node: ProxyNode?) async {
+        let key = node?.id ?? space.id
+        guard space.proxyEnabled, space.proxy.kind != .none,
+              let configs = try? ProxyManager.proxyConfigurations(for: space.proxy),
+              !configs.isEmpty else {
+            results.removeValue(forKey: key)
+            return
+        }
+        results[key] = .testing
+        if let ms = await SpeedTester.httpLatency(proxyConfigs: configs, timeout: 6) {
+            results[key] = .ms(ms)
+        } else {
+            results[key] = .failed("代理未响应")
+        }
+    }
 }
 
