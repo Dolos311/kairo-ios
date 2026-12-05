@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.7.9-P0 (2026-12-05) — P0 存储安全加固
+
+- 配置与日志迁至受保护的 `Application Support/Kairo/` 与 `Application Support/Kairo/Logs/`，关闭 `UIFileSharingEnabled` 与 `LSSupportsOpeningDocumentsInPlace`，完善损坏恢复与 `KairoP0StorageTests`。
+- 应用版本 0.7.9 / Build 79。
+
+## v0.7.8 (2026-12-05) — 悬浮球贴边、外部 VPN 防误报、语言防回退与连接流畅度优化
+- **悬浮球贴边修复**：将 `FloatingOrbSizePreferenceKey` 测量放到 `Menu` 外部并修正初始尺寸，保留现有无残影拖动与吸附手势逻辑不变，悬浮球现可真正贴合屏幕左右 4pt 边缘。
+- **精简空间安全体检**：从 `SecurityCheckView` 体检列表中移除冗余的 Face ID 检测试项，聚焦于 6 项核心网络与隔离健康状态（Face ID 开关与系统弹窗保留在设置中）。
+- **外部 VPN 防误报增强**：`ProxyManager.currentSystemNetworkSnapshot()` 过滤 iOS 系统空闲 `utun` 链路本地（`fe80::` / `169.254.x.x` / `AF_LINK`）接口，仅在存在可路由隧道 IP、`__SCOPED__` 作用域隧道或非本地系统代理时触发外部 VPN 提示，消除未开 VPN 时的误报。
+- **内部代理流畅度优化**：优化 `CoreManager.startCore` 端口探测轮询间隔（25ms）并收紧多源 IP 纯净度检测超时（3.5s/4.5s），在不放宽任何安全校验的前提下显著缩短进入与切空间等待时间。
+- **修复外部网址返回后变中文**：`BrowserState.load`、HTTPS 升级及 `decidePolicyFor` 全面覆盖 `.backForward`、`.reload`、`.other` 与 `.linkActivated` 主框架 GET 导航，强制附带 `Accept-Language: en-US,en;q=0.9` 并修复 `lastAlignedURL` 粘滞跳过，防止从外部网站返回 Muse 时被系统语言切回中文。
+- **版本号更新**：应用版本 0.7.8 / Build 78。
+
 ## v0.7.7 (2026-12-05) — 冷启动缓存库闪退与视图环境注入修复
 - **内核冷启动防闪退**：`CoreManager` 在冷启动新建 `spaceServer` / `testServer` 前自动清理残留 `cache-space.db` / `cache-test.db`，防止此前异常退出损坏 `bbolt` 缓存库后触发的启动即崩溃循环，并补充 `LibboxNewCommandServer` 与 `reloadService` 节点追踪日志。
 - **Sheet 环境变量补齐**：`ContentView` 向 `SettingsView` 与 `CreateSpaceView` 完整注入 `browserState` 与 `speedTestStore`，避免进入订阅详情或空间测速时因缺少 `@EnvironmentObject` 闪退。
