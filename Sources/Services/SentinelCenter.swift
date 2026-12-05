@@ -115,7 +115,8 @@ final class SentinelCenter: ObservableObject {
         portProbe: ((Int) async -> Bool)? = nil,
         remotePortProbe: ((String, Int) async -> Bool?)? = nil,
         spaceReadHandler: ((URL) throws -> [Space])? = nil,
-        subscriptionReadHandler: ((URL) throws -> [Subscription])? = nil
+        subscriptionReadHandler: ((URL) throws -> [Subscription])? = nil,
+        activeProxyProbe: (([ProxyConfiguration]) async -> Int?)? = nil
     ) async -> GlobalSecuritySnapshot {
         isAuditing = true
         defer { isAuditing = false }
@@ -313,8 +314,34 @@ final class SentinelCenter: ObservableObject {
                 coherenceDetail = "\(effectiveCountry ?? "--") · \(space.fingerprint.timeZoneID)"
             }
 
-            let spaceOverall = [webKitStatus, spaceCoreStatus, spacePortStatus, coherenceStatus]
+            var activeExitHealthy = false
+            var effectivePortDetail = spacePortDetail
+            if isActive, space.proxyEnabled, space.proxy.kind != .none, boundCount > 0 {
+                let probeFn = activeProxyProbe ?? { configs in
+                    await SpeedTester.httpLatency(proxyConfigs: configs, timeout: 4)
+                }
+                if let latencyMS = await probeFn(actualConfigs) {
+                    activeExitHealthy = true
+                    effectivePortDetail += " · 实测代理出口连通（\(latencyMS) ms）"
+                } else {
+                    effectivePortDetail += " · 实测代理出口未响应"
+                }
+            }
+
+            let baseWorst = [webKitStatus, spaceCoreStatus, spacePortStatus, coherenceStatus]
                 .max(by: { $0.rank < $1.rank }) ?? .unknown
+            let spaceOverall: CheckStatus
+            if isActive,
+               spaceCoreStatus == .healthy,
+               spacePortStatus == .healthy,
+               coherenceStatus == .healthy,
+               webKitStatus == .unknown,
+               activeExitHealthy {
+                // WebKit 属性本身仍诚实保留 .unknown，但 Core/端口/指纹与实测代理出口全部真实通过
+                spaceOverall = .healthy
+            } else {
+                spaceOverall = baseWorst
+            }
 
             summaries.append(SpaceHealthSummary(
                 id: space.id,
@@ -331,7 +358,7 @@ final class SentinelCenter: ObservableObject {
                 coreStatus: spaceCoreStatus,
                 coreDetail: spaceCoreDetail,
                 portStatus: spacePortStatus,
-                portDetail: spacePortDetail,
+                portDetail: effectivePortDetail,
                 coherenceStatus: coherenceStatus,
                 coherenceDetail: coherenceDetail,
                 pinnedExitCountry: space.pinnedExitCountry,
@@ -342,9 +369,13 @@ final class SentinelCenter: ObservableObject {
         // 5. 汇总安全事件记录（只读脱敏、去重、按时间倒序并限流）
         let events = collectEvents(store: store, storageCheck: storageCheck)
 
-        // 全局综合状态
+        // 全局综合状态：包含基础设施 + 活动空间全部状态，以及非活动空间的明确异常/告警（不因未打开的非活动空间变成「无法检测」）
         var allStatuses: [CheckStatus] = [storageCheck.status, coreCheck.status, externalVPNCheck.status]
-        allStatuses.append(contentsOf: summaries.map(\.overallStatus))
+        for s in summaries {
+            if s.isActive || s.overallStatus == .error || s.overallStatus == .warning {
+                allStatuses.append(s.overallStatus)
+            }
+        }
         let globalOverall = allStatuses.max(by: { $0.rank < $1.rank }) ?? .unknown
 
         let result = GlobalSecuritySnapshot(
