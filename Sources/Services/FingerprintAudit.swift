@@ -28,7 +28,7 @@ enum FingerprintAudit {
     }
 
     static let capabilityMatrix: [CapabilityItem] = [
-        CapabilityItem(name: "User-Agent", tier: .publicAPI, detail: "通过 WKWebView.customUserAgent 与 Navigator.prototype.userAgent 同步设置"),
+        CapabilityItem(name: "User-Agent", tier: .publicAPI, detail: "采用本地标准化兼容模板（默认 WKWebView 模式，可选独立 Safari 模板），不采集真机 UA 也不从系统版本推导 Safari 版本"),
         CapabilityItem(name: "navigator.platform / vendor", tier: .jsLimited, detail: "Proxy getter 覆盖主文档与子帧；固定 Apple iPhone"),
         CapabilityItem(name: "navigator.userAgentData", tier: .nativeReal, detail: "Safari/WebKit 原生不存在该属性，刻意不伪造"),
         CapabilityItem(name: "navigator.language / languages", tier: .jsLimited, detail: "JS 固定为 en-US；首页导航附加 Accept-Language，但子资源请求头受 WKWebView 限制"),
@@ -36,7 +36,8 @@ enum FingerprintAudit {
         CapabilityItem(name: "屏幕尺寸 (screen.width/height)", tier: .jsLimited, detail: "与真机点数几何匹配；innerWidth/innerHeight 保留真实布局"),
         CapabilityItem(name: "window.devicePixelRatio", tier: .nativeReal, detail: "保留真机 DPR，避免与 CSS 媒体查询矛盾"),
         CapabilityItem(name: "WebGL 厂商/渲染器", tier: .jsLimited, detail: "固定 Apple Inc. / Apple GPU，数值上限保留真机"),
-        CapabilityItem(name: "Canvas / AudioContext / DOMRect", tier: .jsLimited, detail: "可选开启按空间 UUID 确定性 1-bit 微扰（默认关闭以兼容 Turnstile）"),
+        CapabilityItem(name: "Canvas / AudioContext", tier: .jsLimited, detail: "可选开启按空间 UUID 确定性 1-bit 微扰（默认关闭以兼容 Turnstile）"),
+        CapabilityItem(name: "DOMRect 几何 API", tier: .nativeReal, detail: "保留 WebKit 原生几何与 DOMRectList 返回类型，不做坐标微扰"),
         CapabilityItem(name: "hardwareConcurrency / maxTouchPoints", tier: .jsLimited, detail: "按真实 iPhone 原型成套生成，不单独乱拼"),
         CapabilityItem(name: "deviceMemory", tier: .nativeReal, detail: "Safari 原生不暴露 navigator.deviceMemory，仅作原型元数据展示"),
         CapabilityItem(name: "WebRTC / WebTransport / WebAuthn", tier: .jsLimited, detail: "主文档与子帧默认阻断/拒绝，防止绕过代理泄漏"),
@@ -130,6 +131,23 @@ enum FingerprintAudit {
         }
         if (obj["battery"] as? String) != "undefined" {
             out.append(LiveMismatch(field: "navigator.getBattery", expected: "undefined", actual: obj["battery"] as? String ?? "-"))
+        }
+        if profile.webRTCBlocked, (obj["webrtc"] as? String) != "undefined" {
+            out.append(LiveMismatch(field: "RTCPeerConnection", expected: "undefined", actual: obj["webrtc"] as? String ?? "-"))
+        }
+        if (obj["globalPrivacyControl"] as? Bool) != true {
+            out.append(LiveMismatch(field: "globalPrivacyControl", expected: "true", actual: String(describing: obj["globalPrivacyControl"])))
+        }
+        let actualUA = obj["userAgent"] as? String ?? ""
+        switch profile.userAgentKind {
+        case .safari:
+            if !actualUA.contains("Version/") || !actualUA.contains("Safari/") {
+                out.append(LiveMismatch(field: "userAgentKind", expected: "Safari UA (Version/ + Safari/)", actual: actualUA))
+            }
+        case .wkWebView:
+            if actualUA.contains("Version/") || actualUA.contains("Safari/") {
+                out.append(LiveMismatch(field: "userAgentKind", expected: "WKWebView UA (no Version/ or Safari/)", actual: actualUA))
+            }
         }
         return out
     }
