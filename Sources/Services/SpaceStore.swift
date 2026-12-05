@@ -517,12 +517,7 @@ final class SpaceStore: ObservableObject {
         let report = ProxyManager.detectExternalVPN()
         let previous = externalVPNReport
         externalVPNReport = report
-        let changed: Bool
-        if let previous {
-            changed = (previous.state != report.state || previous.interfaces != report.interfaces)
-        } else {
-            changed = (report.state != .notDetected)
-        }
+        let changed = (previous.state != report.state || previous.interfaces != report.interfaces)
         if changed {
             SwitchDiagnostics.shared.logEvent(
                 spaceID: spaceID ?? activeSpaceID,
