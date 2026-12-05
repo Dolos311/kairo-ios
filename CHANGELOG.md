@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.7.7 (2026-12-05) — 冷启动缓存库闪退与视图环境注入修复
+- **内核冷启动防闪退**：`CoreManager` 在冷启动新建 `spaceServer` / `testServer` 前自动清理残留 `cache-space.db` / `cache-test.db`，防止此前异常退出损坏 `bbolt` 缓存库后触发的启动即崩溃循环，并补充 `LibboxNewCommandServer` 与 `reloadService` 节点追踪日志。
+- **Sheet 环境变量补齐**：`ContentView` 向 `SettingsView` 与 `CreateSpaceView` 完整注入 `browserState` 与 `speedTestStore`，避免进入订阅详情或空间测速时因缺少 `@EnvironmentObject` 闪退。
+- **Face ID 权限与锁屏隔离加固**：在 `project.yml` 的 `info.properties` 中显式写入 `NSFaceIDUsageDescription`，锁定状态下禁止底层 `ContentView` 接收点击与无障碍焦点，并记录认证阶段追踪日志。
+- **版本号更新**：应用版本 0.7.7 / Build 77。
+
 ## v0.7.6 (2026-12-05) — 全链路审计冲突修复与纵深防御加固
 
 - **修复内容拦截与引导登录冲突**：`OnboardingLoginView` 对齐 `ContentBlocker.hasAuthConflict()`，开启轻量追踪器拦截后仍可正常创建新空间；并在提交保存时同步写入 `lastAppliedNode` 快照，取消引导时自动恢复原活动空间的本地 Core。
