@@ -1,47 +1,102 @@
 import Foundation
 
 /// AI 厂商地区合规与防关联策略：
-/// 明确拦截 OpenAI (ChatGPT)、Anthropic (Claude)、xAI (Grok) 等主流 AI 厂商
-/// 不支持或高风险封号的地区（如中国大陆、香港、澳门、俄罗斯、白俄罗斯、伊朗、朝鲜、叙利亚、古巴），
-/// 确保代理节点、出口 IP、时区与浏览器语言均不落入受限地区。
+/// - 永久硬拦截 CN（中国大陆）节点、IP、时区与简体中文语言，绝不出现 CN；
+/// - HK（香港）已按最新厂商支持情况默认放行；
+/// - 其他受限地区支持在「安全中心 → 地区合规与动态放行」中按需实时放行，无需等待 App 更新。
 enum AIRegionPolicy {
-    /// 主流 AI 厂商明确不支持的国家/地区代码（ISO 3166-1 alpha-2）。
-    static let unsupportedCountryCodes: Set<String> = [
-        "CN", "HK", "MO", "RU", "BY", "IR", "KP", "SY", "CU"
+    static let customAllowedStorageKey = "kairo.customAllowedCountries"
+
+    /// 永久硬拦截国家/地区（不可被自定义放行覆盖）。
+    static let hardBlockedCountryCodes: Set<String> = ["CN"]
+
+    /// 默认拦截但允许用户按需放行的国家/地区（随 AI 厂商开放政策动态调整）。
+    static let defaultRestrictedCountryCodes: Set<String> = [
+        "MO", "RU", "BY", "IR", "KP", "SY", "CU"
     ]
 
-    /// 绝不允许出现在浏览器指纹中的受限地区时区。
-    static let unsupportedTimeZones: Set<String> = [
-        "Asia/Shanghai", "Asia/Chongqing", "Asia/Harbin", "Asia/Urumqi", "Asia/Kashgar",
-        "Asia/Hong_Kong", "Asia/Macau",
-        "Europe/Moscow", "Europe/Minsk",
-        "Asia/Tehran", "Asia/Pyongyang", "Asia/Damascus", "America/Havana"
+    /// 兼容旧引用的受限集合（不含已默认放行的 HK）。
+    static var unsupportedCountryCodes: Set<String> {
+        hardBlockedCountryCodes.union(defaultRestrictedCountryCodes)
+    }
+
+    static let hardBlockedTimeZones: Set<String> = [
+        "Asia/Shanghai", "Asia/Chongqing", "Asia/Harbin", "Asia/Urumqi", "Asia/Kashgar"
     ]
 
-    /// 绝不允许出现在浏览器语言指纹中的受限地区语言前缀。
-    static let unsupportedLocalePrefixes: [String] = [
-        "zh-cn", "zh-hans", "zh-hk", "zh-mo", "ru", "be", "fa"
+    static let optionalRestrictedTimeZones: [String: String] = [
+        "Asia/Macau": "MO",
+        "Europe/Moscow": "RU",
+        "Europe/Minsk": "BY",
+        "Asia/Tehran": "IR",
+        "Asia/Pyongyang": "KP",
+        "Asia/Damascus": "SY",
+        "America/Havana": "CU"
     ]
+
+    static let hardBlockedLocalePrefixes: [String] = [
+        "zh-cn", "zh-hans"
+    ]
+
+    static let optionalRestrictedLocalePrefixes: [(prefix: String, countryCode: String)] = [
+        ("zh-mo", "MO"),
+        ("ru", "RU"),
+        ("be", "BY"),
+        ("fa", "IR")
+    ]
+
+    static var customAllowedCountries: Set<String> {
+        let raw = UserDefaults.standard.stringArray(forKey: customAllowedStorageKey) ?? []
+        return Set(raw.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() })
+            .subtracting(hardBlockedCountryCodes)
+    }
+
+    static func setCustomAllowed(_ countryCode: String, allowed: Bool) {
+        let code = countryCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !code.isEmpty, !hardBlockedCountryCodes.contains(code) else { return }
+        var current = customAllowedCountries
+        if allowed {
+            current.insert(code)
+        } else {
+            current.remove(code)
+        }
+        UserDefaults.standard.set(Array(current).sorted(), forKey: customAllowedStorageKey)
+    }
 
     static func isSupported(countryCode: String?) -> Bool {
         guard let code = countryCode?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
               !code.isEmpty else { return true }
-        return !unsupportedCountryCodes.contains(code)
+        if hardBlockedCountryCodes.contains(code) { return false }
+        if customAllowedCountries.contains(code) { return true }
+        return !defaultRestrictedCountryCodes.contains(code)
     }
 
     static func blockedReason(for countryCode: String?) -> String? {
         guard let code = countryCode?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
               !code.isEmpty,
-              unsupportedCountryCodes.contains(code) else { return nil }
-        return "地区 \(code)（\(displayName(for: code))）不被主流 AI 厂商支持，禁止用于 AI 空间"
+              !isSupported(countryCode: code) else { return nil }
+        if hardBlockedCountryCodes.contains(code) {
+            return "地区 \(code)（\(displayName(for: code))）属于永久拦截地区，禁止用于 AI 空间"
+        }
+        return "地区 \(code)（\(displayName(for: code))）默认受限（可在安全中心动态放行）"
     }
 
     static func isSupportedFingerprint(timeZoneID: String, locale: String, language: String) -> Bool {
-        if unsupportedTimeZones.contains(timeZoneID) { return false }
+        if hardBlockedTimeZones.contains(timeZoneID) { return false }
+        if let ownerCountry = optionalRestrictedTimeZones[timeZoneID],
+           !customAllowedCountries.contains(ownerCountry) {
+            return false
+        }
         let loc = locale.lowercased()
         let lang = language.lowercased()
-        if unsupportedLocalePrefixes.contains(where: { loc.hasPrefix($0) || lang.hasPrefix($0) }) {
+        if hardBlockedLocalePrefixes.contains(where: { loc.hasPrefix($0) || lang.hasPrefix($0) }) {
             return false
+        }
+        for entry in optionalRestrictedLocalePrefixes {
+            if (loc.hasPrefix(entry.prefix) || lang.hasPrefix(entry.prefix)),
+               !customAllowedCountries.contains(entry.countryCode) {
+                return false
+            }
         }
         return true
     }
@@ -115,7 +170,6 @@ enum AIRegionPolicy {
             }
         }
 
-        // 按边界匹配独立国家代码 token（如 "US-01" / "[HK]" / "JP 02" / "CN_BGP"）
         let tokens = lower
             .components(separatedBy: CharacterSet.alphanumerics.inverted)
             .filter { !$0.isEmpty }
@@ -135,7 +189,6 @@ enum AIRegionPolicy {
             }
         }
 
-        // 域名后缀兜底
         let lowerHost = host.lowercased()
         if lowerHost.hasSuffix(".cn") { return "CN" }
         if lowerHost.hasSuffix(".hk") { return "HK" }
