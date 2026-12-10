@@ -20,6 +20,8 @@ struct SentinelView: View {
     @State private var expandEvents = false
     @State private var expandProtection = false
     @State private var expandBoundary = false
+    @State private var expandRegions = false
+    @State private var regionRefreshToken = 0
 
     var body: some View {
         List {
@@ -263,6 +265,27 @@ struct SentinelView: View {
                         Text(statusBanner)
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                    }
+                }
+
+                DisclosureGroup("地区合规与动态放行（永久拦截 CN）", isExpanded: $expandRegions) {
+                    Text("CN（中国大陆）永久锁定拦截；HK（中国香港）已默认放行。如 AI 厂商后续开放其他地区，可在此直接切换，无需更新 App。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    ForEach(["MO", "RU", "BY", "IR", "KP", "SY", "CU"], id: \.self) { code in
+                        Toggle(
+                            "\(code) · \(AIRegionPolicy.displayName(for: code))",
+                            isOn: Binding(
+                                get: {
+                                    _ = regionRefreshToken
+                                    return AIRegionPolicy.customAllowedCountries.contains(code)
+                                },
+                                set: { allowed in
+                                    AIRegionPolicy.setCustomAllowed(code, allowed: allowed)
+                                    regionRefreshToken &+= 1
+                                }
+                            )
+                        )
                     }
                 }
 
