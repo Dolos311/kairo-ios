@@ -2471,7 +2471,13 @@ final class KairoP4SentinelTests: XCTestCase {
         XCTAssertEqual(AIRegionPolicy.inferCountry(from: "Node-moc-03", host: "example.com"), "MO")
         XCTAssertTrue(AIRegionPolicy.isSupported(countryCode: nil))
         XCTAssertFalse(AIRegionPolicy.isSupported(countryCode: "CN"))
-        XCTAssertFalse(AIRegionPolicy.isSupported(countryCode: "HK"))
+        XCTAssertTrue(AIRegionPolicy.isSupported(countryCode: "HK"))
+        AIRegionPolicy.setCustomAllowed("CN", allowed: true)
+        XCTAssertFalse(AIRegionPolicy.isSupported(countryCode: "CN"))
+        AIRegionPolicy.setCustomAllowed("MO", allowed: true)
+        XCTAssertTrue(AIRegionPolicy.isSupported(countryCode: "MO"))
+        AIRegionPolicy.setCustomAllowed("MO", allowed: false)
+        XCTAssertFalse(AIRegionPolicy.isSupported(countryCode: "MO"))
     }
 
     func testSingBoxConfigRejectsPrivateIPsInBrowsingMode() throws {
