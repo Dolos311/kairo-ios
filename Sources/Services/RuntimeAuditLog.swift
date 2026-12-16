@@ -53,9 +53,8 @@ final class RuntimeAuditLog: ObservableObject {
         browserState: BrowserState? = nil
     ) -> String {
         let fmt = ISO8601DateFormatter()
-        let info = Bundle.main.infoDictionary
-        let shortVer = info?["CFBundleShortVersionString"] as? String ?? "0.8.1"
-        let buildVer = info?["CFBundleVersion"] as? String ?? "81"
+        let shortVer = AppVersion.current
+        let buildVer = AppVersion.build
         let osVer = ProcessInfo.processInfo.operatingSystemVersionString
 
         let faceIDLock = UserDefaults.standard.bool(forKey: "faceIDLock")
@@ -94,16 +93,20 @@ final class RuntimeAuditLog: ObservableObject {
         lines.append("• 外部 VPN 检测: state=\(store.externalVPNReport.state.rawValue) | ifaces=\(store.externalVPNReport.interfaces.isEmpty ? "无" : store.externalVPNReport.interfaces.joined(separator: ","))")
 
         let snap = CoreManager.shared.activeSnapshot()
-        lines.append("• 本地内核 (CoreManager): state=\(snap.state.label) | port=\(snap.port.map(String.init) ?? "-") | netChanged=\(CoreManager.shared.networkChangedSinceVerification)")
+        let coreErr = CoreManager.shared.lastError.map(SwitchDiagnostics.sanitize) ?? "无"
+        lines.append("• 本地内核 (CoreManager): state=\(snap.state.label) | port=\(snap.port.map(String.init) ?? "-") | netChanged=\(CoreManager.shared.networkChangedSinceVerification) | lastErr=\(coreErr)")
 
         lines.append("")
         lines.append("[2. 当前活动空间运行参数]")
         if let active = store.activeSpace {
             let ds = WKWebsiteDataStore(forIdentifier: active.dataStoreID)
             let proxyCount = ds.proxyConfigurations.count
-            lines.append("• 空间: \(active.name) | ai=\(active.ai.rawValue) | proxyEnabled=\(active.proxyEnabled) | proxyKind=\(active.proxy.kind.rawValue)")
+            let storeBound = ds.identifier?.uuidString.lowercased() == active.dataStoreID.uuidString.lowercased()
+            let failoverDisabled = !ds.proxyConfigurations.isEmpty && ds.proxyConfigurations.allSatisfy { !$0.allowFailover }
+            lines.append("• 空间: \(active.name) | ai=\(active.ai.rawValue) | proxyEnabled=\(active.proxyEnabled) | proxyKind=\(active.proxy.kind.rawValue) | transitHop=\(active.proxy.transitNodeLabel != nil)")
             lines.append("• 地区/指纹: declaredCountry=\(active.proxy.country ?? "--") | pinnedCountry=\(active.pinnedExitCountry ?? "--") | uaKind=\(active.fingerprint.userAgentKind.rawValue) | tz=\(active.fingerprint.timeZoneID) | lang=\(active.fingerprint.language)")
-            lines.append("• 安全开关: lockdownMode=\(active.lockdownMode) | canvasFarbling=\(active.canvasFarbling) | webKitProxyCount=\(proxyCount)")
+            lines.append("• 网络与会话: ipv6=\(active.proxy.enableIPv6 ?? false) | sessionSeed=\(active.proxy.sessionSeed?.isEmpty == false ? "已配置" : "自动") | webZoom=\(active.webZoomPercent ?? 100)% | accountDetected=\(active.accountEmail?.isEmpty == false)")
+            lines.append("• 安全开关: lockdownMode=\(active.lockdownMode) | canvasFarbling=\(active.canvasFarbling) | dataStoreBound=\(storeBound) | webKitProxyCount=\(proxyCount) | allowFailoverDisabled=\(failoverDisabled)")
             if let bs = browserState {
                 let st = bs.readyStages
                 lines.append("• 浏览器阶段: coreReady=\(st.coreReady) | localProxyReady=\(st.localProxyReady) | exitVerified=\(st.exitVerified) | pageReady=\(st.pageReady) | chatTransportReady=\(st.chatTransportReady)")
