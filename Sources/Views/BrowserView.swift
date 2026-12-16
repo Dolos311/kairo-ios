@@ -93,6 +93,7 @@ struct BrowserView: View {
     @State private var driftedIP: (oldIP: String, newIP: String)?
     @State private var statusText: String = "正在准备安全网络…"
     @State private var isRecoveringProxy = false
+    @State private var isSwitchingBackup = false
     @State private var recoveryNonce: UInt64 = 0
     @State private var quickExitTask: Task<Void, Never>?
     @State private var foregroundRecoveryTask: Task<Void, Never>?
@@ -139,7 +140,47 @@ struct BrowserView: View {
                             }
                         }
                         .buttonStyle(.glassProminent)
-                        .disabled(isRecoveringProxy)
+                        .disabled(isRecoveringProxy || isSwitchingBackup)
+
+                        Button {
+                            guard !isSwitchingBackup else { return }
+                            isSwitchingBackup = true
+                            Task {
+                                let res = await store.switchToBackupNodeInSameRegion(
+                                    for: space.id,
+                                    subscriptionStore: subscriptionStore,
+                                    speedTestStore: speedTestStore
+                                )
+                                guard store.activeSpaceID == space.id else {
+                                    isSwitchingBackup = false
+                                    return
+                                }
+                                RuntimeAuditLog.shared.record(
+                                    module: "BackupSwitch",
+                                    status: res.switched ? .ok : .warn,
+                                    detail: res.message
+                                )
+                                if res.switched {
+                                    loadError = nil
+                                    driftedIP = nil
+                                    recoveryNonce &+= 1
+                                } else {
+                                    loadError = res.message
+                                }
+                                isSwitchingBackup = false
+                            }
+                        } label: {
+                            if isSwitchingBackup {
+                                HStack(spacing: 8) {
+                                    ProgressView().controlSize(.small)
+                                    Text("正在切换同地区节点…")
+                                }
+                            } else {
+                                Text("切换到同地区可用节点")
+                            }
+                        }
+                        .buttonStyle(.glass)
+                        .disabled(isRecoveringProxy || isSwitchingBackup)
                     }
                     Button("打开设置") { onSettings() }
                         .buttonStyle(.glass)
@@ -166,7 +207,9 @@ struct BrowserView: View {
                 .liquidGlassBar()
                 .padding(.horizontal, 20)
             } else if browserState.readyStages.canMountWebView {
-                MuseWebView(space: space, state: browserState, onProcessTerminate: {
+                MuseWebView(space: space, state: browserState, onAccountDetected: { email in
+                    store.updateAccountEmail(email, for: space.id)
+                }, onProcessTerminate: {
                     let expectedSpaceID = space.id
                     let expectedSwitchGen = browserState.switchGeneration
                     let expectedAttemptGen = browserState.proxyAttemptGeneration
@@ -225,11 +268,8 @@ struct BrowserView: View {
                     guard let node = currentNode else {
                         throw ProxyManager.ProxyError.proxyUnreachable("未找到绑定节点配置")
                     }
-                    if !CoreManager.shared.isCoreActive(spaceID: space.id, node: node) {
-                        CrashTrace.log("BrowserView.task startCore")
-                        try await CoreManager.shared.startCore(for: space, node: node)
-                        CrashTrace.log("BrowserView.task startCore ok")
-                    }
+                    let transitNode = store.resolveTransitNode(for: space, subscriptionStore: subscriptionStore)
+                    try await CoreManager.shared.startCore(for: space, node: node, transitNode: transitNode)
                     let portAlive = await SpeedTester.tcpLatency(host: "127.0.0.1", port: CoreManager.spacePort, timeout: 0.4) != nil
                     guard portAlive else {
                         throw ProxyManager.ProxyError.proxyUnreachable("本地内核端口未响应")
@@ -400,7 +440,8 @@ struct BrowserView: View {
                 var needsFullRecover = CoreManager.shared.networkChangedSinceVerification
                     || WKWebsiteDataStore(forIdentifier: targetStoreID).proxyConfigurations.isEmpty
                 if space.proxy.kind == .local, let node = resolvedNode {
-                    let (alive, _) = await CoreManager.shared.ensureSpaceCoreAlive(for: space, node: node)
+                    let transitNode = store.resolveTransitNode(for: space, subscriptionStore: subscriptionStore)
+                    let (alive, _) = await CoreManager.shared.ensureSpaceCoreAlive(for: space, node: node, transitNode: transitNode)
                     guard !Task.isCancelled,
                           store.activeSpaceID == targetSpaceID,
                           browserState.switchGeneration == expectedSwitchGen,
@@ -442,7 +483,7 @@ struct BrowserView: View {
 
     /// 代理签名：空间、开关、节点、首页、端口任一变了，都要重新配代理、重建 WebView。
     private var proxySignature: String {
-        "\(space.id.uuidString)|\(space.proxyEnabled)|\(space.proxy.kind)|\(space.proxy.nodeLabel ?? "")|\(space.proxy.localPort ?? -1)|\(space.homepageURL)|\(space.lockdownMode)|\(space.canvasFarbling)|\(recoveryNonce)"
+        "\(space.id.uuidString)|\(space.proxyEnabled)|\(space.proxy.kind)|\(space.proxy.nodeLabel ?? "")|\(space.proxy.transitNodeLabel ?? "")|\(space.proxy.enableIPv6 ?? false)|\(space.proxy.sessionSeed ?? "")|\(space.proxy.localPort ?? -1)|\(space.homepageURL)|\(space.lockdownMode)|\(space.canvasFarbling)|\(recoveryNonce)"
     }
 }
 
@@ -460,7 +501,7 @@ enum TrackingParams {
     ]
 
     /// 去掉追踪参数后的网址；没东西可去返回 nil（原样放行）。
-    private static func isAuthNavigation(_ url: URL) -> Bool {
+    static func isAuthNavigation(_ url: URL) -> Bool {
         let host = (url.host ?? "").lowercased()
         let path = url.path.lowercased()
         if host.hasPrefix("auth.") || host.hasPrefix("login.") || host.hasPrefix("accounts.")
@@ -489,9 +530,12 @@ enum TrackingParams {
 struct MuseWebView: UIViewRepresentable {
     let space: Space
     let state: BrowserState
+    var onAccountDetected: ((String) -> Void)? = nil
     var onProcessTerminate: (() -> Void)? = nil
 
-    func makeCoordinator() -> Coordinator { Coordinator(state: state, space: space, onProcessTerminate: onProcessTerminate) }
+    func makeCoordinator() -> Coordinator {
+        Coordinator(state: state, space: space, onAccountDetected: onAccountDetected, onProcessTerminate: onProcessTerminate)
+    }
 
     func makeUIView(context: Context) -> WKWebView {
         if #available(iOS 17.0, *) {
@@ -513,6 +557,7 @@ struct MuseWebView: UIViewRepresentable {
                     baseURL: nil)
                 return webView
             }
+            webView.pageZoom = CGFloat(space.webZoomPercent ?? 100) / 100.0
             webView.navigationDelegate = context.coordinator
             webView.uiDelegate = context.coordinator
             webView.configuration.userContentController.removeScriptMessageHandler(forName: "kairoDiag")
@@ -536,7 +581,10 @@ struct MuseWebView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {
-        // 全屏模式：不额外叠加顶部 contentInset，交由页面自身与系统安全区铺满全屏。
+        let targetZoom = CGFloat(space.webZoomPercent ?? 100) / 100.0
+        if abs(uiView.pageZoom - targetZoom) > 0.001 {
+            uiView.pageZoom = targetZoom
+        }
     }
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
@@ -571,15 +619,17 @@ struct MuseWebView: UIViewRepresentable {
         }
         private let state: BrowserState
         let space: Space
+        private let onAccountDetected: ((String) -> Void)?
         private let onProcessTerminate: (() -> Void)?
         private weak var attachedWebView: WKWebView?
         private var progressObservation: NSKeyValueObservation?
         private var lastAlignedURL: URL?
         private var upgradedHTTPPaths: Set<String> = []
 
-        init(state: BrowserState, space: Space, onProcessTerminate: (() -> Void)? = nil) {
+        init(state: BrowserState, space: Space, onAccountDetected: ((String) -> Void)? = nil, onProcessTerminate: (() -> Void)? = nil) {
             self.state = state
             self.space = space
+            self.onAccountDetected = onAccountDetected
             self.onProcessTerminate = onProcessTerminate
         }
 
@@ -664,11 +714,12 @@ struct MuseWebView: UIViewRepresentable {
             if currentAcceptLang == "en-US,en;q=0.9" {
                 if lastAlignedURL == url { lastAlignedURL = nil }
             } else if lastAlignedURL != url,
+                      !TrackingParams.isAuthNavigation(url),
                       (navigationAction.request.httpMethod ?? "GET") == "GET",
-                      navigationAction.navigationType != .formSubmitted,
-                      navigationAction.navigationType != .formResubmitted {
-                // 覆盖返回上一页(.backForward)、刷新(.reload)、JS跳转(.other)与点击链接(.linkActivated)，
-                // 防止从外部网站返回 Muse 等 AI 页面时携带系统中文 Accept-Language 导致界面切回中文。
+                      (navigationAction.navigationType == .linkActivated ||
+                       navigationAction.navigationType == .reload ||
+                       navigationAction.navigationType == .backForward) {
+                // 仅对显式用户导航对齐 Accept-Language，放行 OAuth 重定向与 .other 跳转，避免登录页卡顿或断链。
                 lastAlignedURL = url
                 var aligned = navigationAction.request
                 aligned.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
@@ -740,14 +791,48 @@ struct MuseWebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             let finishedURL = webView.url?.absoluteString ?? ""
+            let currentURL = webView.url
             Task { @MainActor in
                 state.isLoading = false
                 state.progress = 1
                 state.readyStages.pageReady = true
-                if let url = webView.url { state.urlString = url.absoluteString }
+                if let url = currentURL { state.urlString = url.absoluteString }
                 state.canGoBack = webView.canGoBack
                 state.canGoForward = webView.canGoForward
                 SwitchDiagnostics.shared.markPageLoadFinished(spaceID: space.id, sanitizedURL: finishedURL)
+            }
+            if let currentURL,
+               let host = currentURL.host?.lowercased(),
+               !TrackingParams.isAuthNavigation(currentURL),
+               (space.ai.chatHosts.contains(where: { host == $0 || host.hasSuffix("." + $0) }) ||
+                (space.customHost.map { host == $0 || host.hasSuffix("." + $0) } ?? false)) {
+                detectAccountEmail(in: webView)
+            }
+        }
+
+        private func detectAccountEmail(in webView: WKWebView) {
+            let js = """
+            (function(){
+              try {
+                var re = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
+                var selectors = ['[data-testid*="email"]','[data-testid*="profile"]','[aria-label*="@"]','button[aria-haspopup="menu"]'];
+                for (var i = 0; i < selectors.length; i++) {
+                  var els = document.querySelectorAll(selectors[i]);
+                  for (var j = 0; j < els.length; j++) {
+                    var txt = (els[j].getAttribute('aria-label') || els[j].innerText || '').trim();
+                    var m = txt.match(re);
+                    if (m) return m[0];
+                  }
+                }
+              } catch(_) {}
+              return '';
+            })();
+            """
+            webView.evaluateJavaScript(js) { [weak self] value, _ in
+                guard let self, let email = value as? String, !email.isEmpty else { return }
+                Task { @MainActor in
+                    self.onAccountDetected?(email)
+                }
             }
         }
 
