@@ -112,7 +112,7 @@ final class CoreManager: ObservableObject {
     /// 正在用 spaceServer 的空间 id。
     private var spaceServerOwner: UUID?
     /// 正在运行的空间配置（供保活探测与后台恢复自动重载使用）。
-    private var activeSpaceParams: (id: UUID, localPort: Int, node: ProxyNode)?
+    private var activeSpaceParams: (id: UUID, localPort: Int, node: ProxyNode, transitSignature: String?, enableIPv6: Bool, sessionSeed: String?)?
     /// 周期性轻保活任务：每 25 秒通过本地代理发一次轻量探测，防止长对话间隔被 NAT 掐断。
     private var keepAliveTask: Task<Void, Never>?
     private(set) var keepAliveGeneration: UInt64 = 0
@@ -264,8 +264,15 @@ final class CoreManager: ObservableObject {
 
     /// 给一个空间启动（或重载）内核。已经启动的就重载配置——
     /// 换节点、换空间都不用重建服务。同一时间只有一个空间的服务在跑。
-    func startCore(for space: Space, node: ProxyNode) async throws {
-        try await startCore(id: space.id, localPort: Self.spacePort, node: node)
+    func startCore(for space: Space, node: ProxyNode, transitNode: ProxyNode? = nil) async throws {
+        try await startCore(
+            id: space.id,
+            localPort: Self.spacePort,
+            node: node,
+            transitNode: transitNode,
+            enableIPv6: space.proxy.enableIPv6 ?? false,
+            sessionSeed: space.proxy.sessionSeed
+        )
     }
 
     private func acquireStartCore() async {
@@ -282,7 +289,14 @@ final class CoreManager: ObservableObject {
         }
     }
 
-    private func startCore(id: UUID, localPort: Int, node: ProxyNode) async throws {
+    private func startCore(
+        id: UUID,
+        localPort: Int,
+        node: ProxyNode,
+        transitNode: ProxyNode? = nil,
+        enableIPv6: Bool = false,
+        sessionSeed: String? = nil
+    ) async throws {
         await acquireStartCore()
         defer { releaseStartCore() }
         let entryEpoch = coreOperationEpoch
@@ -297,13 +311,16 @@ final class CoreManager: ObservableObject {
             SwitchDiagnostics.shared.recordError(spaceID: id, category: "core_setup", summary: error.localizedDescription)
             throw error
         }
-        // 如果当前空间内核已经在跑等价节点（忽略订阅刷新产生的随机 UUID）且本地端口存活，直接复用热隧道，零延迟切空间。
+        let transitSig = transitNode?.endpointSignature
         if spaceServer != nil,
            activeSpaceParams?.node.endpointSignature == node.endpointSignature,
+           activeSpaceParams?.transitSignature == transitSig,
+           activeSpaceParams?.enableIPv6 == enableIPv6,
+           activeSpaceParams?.sessionSeed == sessionSeed,
            activeSpaceParams?.localPort == localPort,
            await SpeedTester.tcpLatency(host: "127.0.0.1", port: localPort, timeout: 0.3) != nil {
             spaceServerOwner = id
-            activeSpaceParams = (id: id, localPort: localPort, node: node)
+            activeSpaceParams = (id: id, localPort: localPort, node: node, transitSignature: transitSig, enableIPv6: enableIPv6, sessionSeed: sessionSeed)
             state = .running
             lastError = nil
             SwitchDiagnostics.shared.markCoreTransition(
@@ -313,11 +330,13 @@ final class CoreManager: ObservableObject {
             startKeepAliveLoop(spaceID: id, localPort: localPort)
             return
         }
-        // 停止上一任空间的保活协程，防止重载期间旧协程误判状态或并发重入
         keepAliveGeneration &+= 1
         keepAliveTask?.cancel()
         keepAliveTask = nil
         let endpointChanged = activeSpaceParams?.node.endpointSignature != node.endpointSignature
+            || activeSpaceParams?.transitSignature != transitSig
+            || activeSpaceParams?.enableIPv6 != enableIPv6
+            || activeSpaceParams?.sessionSeed != sessionSeed
         state = spaceServer == nil ? .starting : .reloading
         await withTestService {
             if let testBox = testServer {
@@ -328,7 +347,7 @@ final class CoreManager: ObservableObject {
         }
         let config: String
         do {
-            config = try SingBoxConfig.build(node: node, localPort: localPort)
+            config = try SingBoxConfig.build(node: node, transitNode: transitNode, localPort: localPort, enableIPv6: enableIPv6, sessionSeed: sessionSeed)
         } catch {
             state = .failed(error.localizedDescription)
             lastError = error.localizedDescription
@@ -406,7 +425,7 @@ final class CoreManager: ObservableObject {
             throw CoreError.reloadFailed("核心启动在重载完成后被取消")
         }
         spaceServerOwner = id
-        activeSpaceParams = (id: id, localPort: localPort, node: node)
+        activeSpaceParams = (id: id, localPort: localPort, node: node, transitSignature: transitSig, enableIPv6: enableIPv6, sessionSeed: sessionSeed)
         // 等待本地 mixed 入站端口真正开始监听（每 25ms 探测一次，最多约 1 秒），加速冷启动与空间切换。
         var portReachable = false
         for _ in 0..<30 {
@@ -418,6 +437,11 @@ final class CoreManager: ObservableObject {
         }
         state = .running
         lastError = nil
+        RuntimeAuditLog.shared.record(
+            module: "CoreStart",
+            status: .ok,
+            detail: "port=\(localPort) transit=\(transitNode != nil) ipv6=\(enableIPv6) portReachable=\(portReachable)"
+        )
         SwitchDiagnostics.shared.markCoreTransition(
             spaceID: id, reused: false, state: state.label,
             port: localPort, ownerID: id, portReachable: portReachable
@@ -504,25 +528,37 @@ final class CoreManager: ObservableObject {
     }
 
     func activeNodeSnapshot() -> (id: UUID, localPort: Int, node: ProxyNode)? {
-        activeSpaceParams
+        guard let p = activeSpaceParams else { return nil }
+        return (id: p.id, localPort: p.localPort, node: p.node)
     }
 
-    /// 前台恢复、长时静默或手动恢复代理时，真实检查当前空间 Core 与代理隧道是否存活，失败时自动重载并返回真实结果。
     @discardableResult
-    func ensureSpaceCoreAlive(for space: Space, node: ProxyNode) async -> (alive: Bool, error: String?) {
+    func ensureSpaceCoreAlive(for space: Space, node: ProxyNode, transitNode: ProxyNode? = nil) async -> (alive: Bool, error: String?) {
         let localPort = Self.spacePort
+        let enableIPv6 = space.proxy.enableIPv6 ?? false
+        let sessionSeed = space.proxy.sessionSeed
+        let transitSig = transitNode?.endpointSignature
         if spaceServer != nil,
            spaceServerOwner == space.id,
            activeSpaceParams?.node.endpointSignature == node.endpointSignature,
+           activeSpaceParams?.transitSignature == transitSig,
+           activeSpaceParams?.enableIPv6 == enableIPv6,
+           activeSpaceParams?.sessionSeed == sessionSeed,
            await SpeedTester.tcpLatency(host: "127.0.0.1", port: localPort, timeout: 0.4) != nil {
             if await pingProxyKeepAlive(localPort: localPort) {
                 return (true, nil)
             }
-            // 本地端口虽然在监听，但通过代理出口已无法响应 -> 失效缓存并强制重载内核
             invalidateNodeVerification(for: node)
         }
         do {
-            try await startCore(id: space.id, localPort: localPort, node: node)
+            try await startCore(
+                id: space.id,
+                localPort: localPort,
+                node: node,
+                transitNode: transitNode,
+                enableIPv6: enableIPv6,
+                sessionSeed: sessionSeed
+            )
             let reachable = await SpeedTester.tcpLatency(host: "127.0.0.1", port: localPort, timeout: 0.5) != nil
             if reachable {
                 return (true, nil)
@@ -642,16 +678,12 @@ final class CoreManager: ObservableObject {
     }
 
     /// 测速：锁住测速服务再跑（见上面）。调用方直接调这个就行。
-    func testNode(_ node: ProxyNode) async -> (ms: Int?, error: String?) {
-        await withTestService { await runTestNode(node) }
+    func testNode(_ node: ProxyNode, targetURL: String? = nil) async -> (ms: Int?, error: String?) {
+        await withTestService { await runTestNode(node, targetURL: targetURL) }
     }
 
-    /// testNode 的实际工作（不加锁）：在 withTestService 里调它，
-    /// 或者直接调 testNode（自己加锁）。别在锁里再调 testNode，会死锁。
-    func runTestNode(_ node: ProxyNode) async -> (ms: Int?, error: String?) {
-        // 1. TCP 探活：3 秒。连不上就直接死，不启动内核。
-        //    量出的 TCP 延迟就是显示的数字（见上面）。
-        guard let tcpMs = await SpeedTester.tcpLatency(host: node.host, port: node.port, timeout: 3) else {
+    func runTestNode(_ node: ProxyNode, targetURL: String? = nil) async -> (ms: Int?, error: String?) {
+        guard let tcpMs = await SpeedTester.tcpLatency(host: node.host, port: node.port, timeout: 1.8) else {
             return (nil, "连不上节点服务器")
         }
         do { try await ensureSetup() } catch {
@@ -702,7 +734,8 @@ final class CoreManager: ObservableObject {
         // generate_204——我们的浏览器不连 Google 服务，测速也不例外。
         // 只判断能不能用：通了就返回 TCP 延迟（见上面第 1 步），
         // 不通就是节点的错，直接报，不走兜底。
-        let (delay, apiUp) = await clashAPIDelay()
+        let probeURL = (targetURL?.isEmpty == false) ? targetURL! : "https://detectportal.firefox.com/success.txt"
+        let (delay, apiUp) = await clashAPIDelay(targetURL: probeURL)
         if delay != nil {
             return (tcpMs, nil)
         }
@@ -727,7 +760,7 @@ final class CoreManager: ObservableObject {
         )
         testProxy.allowFailover = false
         let configs = [testProxy]
-        let ms = await SpeedTester.httpLatency(proxyConfigs: configs)
+        let ms = await SpeedTester.httpLatency(proxyConfigs: configs, targetURL: probeURL, timeout: 5)
         if ms != nil {
             return (tcpMs, nil)
         }
@@ -755,28 +788,24 @@ final class CoreManager: ObservableObject {
     /// 我们不测 Google 服务。也不用测两次取第二次：
     /// 每次 /delay 都重新 Dial（没开 multiplex 就没有 warm-up、
     /// 没有连接复用），测两遍只是两遍冷启动，数字不会变暖。
-    private func clashAPIDelay() async -> (ms: Int?, apiUp: Bool) {
+    private func clashAPIDelay(targetURL: String = "https://detectportal.firefox.com/success.txt", timeoutMs: Int = 4500) async -> (ms: Int?, apiUp: Bool) {
         var components = URLComponents()
         components.scheme = "http"
         components.host = "127.0.0.1"
         components.port = SingBoxConfig.clashAPIPort
         components.path = "/proxies/proxy/delay"
         components.queryItems = [
-            URLQueryItem(name: "url", value: "https://detectportal.firefox.com/success.txt"),
-            URLQueryItem(name: "timeout", value: "10000"),
+            URLQueryItem(name: "url", value: targetURL),
+            URLQueryItem(name: "timeout", value: String(timeoutMs)),
         ]
         guard let url = components.url else { return (nil, false) }
         let sessionConfig = URLSessionConfiguration.ephemeral
-        sessionConfig.timeoutIntervalForRequest = 12
+        sessionConfig.timeoutIntervalForRequest = 6
         let session = URLSession(configuration: sessionConfig)
         defer { session.invalidateAndCancel() }
-        // 最多 12 次：每次连不上等 0.3 秒再试，约 3.6 秒。
-        // 只有“连不上 API”才重试——拿到响应就立刻返回。
-        // 注意：一次打到已起来的 API 会等满 /delay 的 10 秒
-        // （节点慢），那不是“连不上”，循环里根本走不到下一次。
-        for attempt in 0..<12 {
+        for attempt in 0..<8 {
             if attempt > 0 {
-                try? await Task.sleep(nanoseconds: 300_000_000)
+                try? await Task.sleep(nanoseconds: 200_000_000)
             }
             do {
                 let (data, response) = try await session.data(from: url)
