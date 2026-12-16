@@ -2458,11 +2458,11 @@ final class KairoP4SentinelTests: XCTestCase {
         XCTAssertEqual(state.urlString, "https://claude.ai/")
     }
 
-    func testSpaceBackupDefaultVersionIs081() throws {
+    func testSpaceBackupDefaultVersionMatchesAppVersion() throws {
         let space = Space(name: "BetaSpace", emoji: "🚀", fingerprint: .defaultEnglish(), ai: .muse)
         let data = try SpaceBackupService.exportJSON(spaces: [space])
         let obj = try XCTSerializationHelper.jsonDict(String(decoding: data, as: UTF8.self))
-        XCTAssertEqual(obj["appVersion"] as? String, "0.8.1")
+        XCTAssertEqual(obj["appVersion"] as? String, AppVersion.current)
     }
 
     func testAIRegionPolicyDetectsExtendedRestrictedAliasesAndAllowsUntagged() {
@@ -2508,5 +2508,79 @@ final class KairoP4SentinelTests: XCTestCase {
         XCTAssertTrue(report.contains("[1. 模块生效与健康状态]"))
         XCTAssertTrue(report.contains("[ERR] SpaceProxy:"))
         XCTAssertFalse(report.contains("supersecret123"))
+    }
+
+    func testSingBoxConfigTwoHopDetourAndIPv6Toggle() throws {
+        let exitNode = ProxyNode(
+            id: UUID(), label: "US-Res", kind: .local, proto: "socks5",
+            host: "res.example.com", port: 1080, username: "user-{session}", password: "pw-{rand}",
+            tls: false, country: "US", needsCore: true
+        )
+        let transitNode = ProxyNode(
+            id: UUID(), label: "HK-Transit", kind: .local, proto: "trojan",
+            host: "transit.example.com", port: 443, password: "secret",
+            tls: true, country: "HK", needsCore: true
+        )
+        let jsonStr = try SingBoxConfig.build(
+            node: exitNode,
+            transitNode: transitNode,
+            localPort: CoreManager.spacePort,
+            forSpeedTest: false,
+            enableIPv6: false,
+            sessionSeed: "abc12345"
+        )
+        let obj = try XCTSerializationHelper.jsonDict(jsonStr)
+        let dns = try XCTUnwrap(obj["dns"] as? [String: Any])
+        XCTAssertEqual(dns["strategy"] as? String, "ipv4_only")
+
+        let outbounds = try XCTUnwrap(obj["outbounds"] as? [[String: Any]])
+        let proxyOut = try XCTUnwrap(outbounds.first(where: { ($0["tag"] as? String) == "proxy" }))
+        XCTAssertEqual(proxyOut["detour"] as? String, "transit")
+        XCTAssertEqual(proxyOut["username"] as? String, "user-abc12345")
+        XCTAssertEqual(proxyOut["password"] as? String, "pw-abc12345")
+        XCTAssertTrue(outbounds.contains(where: { ($0["tag"] as? String) == "transit" }))
+    }
+
+    func testCookieImportServiceDomainAllowlistAndHttpOnlyParsing() throws {
+        let netscape = """
+        # Netscape HTTP Cookie File
+        #HttpOnly_.muse.ai	TRUE	/	TRUE	1900000000	session_id	abc
+        .google.com	TRUE	/	TRUE	1900000000	NID	xyz
+        .chatgpt.com	TRUE	/	TRUE	1900000000	__Secure-next	def
+        """
+        let parsed = try CookieImportService.parseCookies(from: netscape)
+        XCTAssertEqual(parsed.count, 3)
+        let museOnly = CookieImportService.filterCookies(parsed, for: .muse, customHost: nil)
+        XCTAssertEqual(museOnly.count, 1)
+        XCTAssertEqual(museOnly.first?.name, "session_id")
+        XCTAssertEqual(museOnly.first?.httpOnly, true)
+
+        let jsonCookies = """
+        [{"domain": ".muse.ai", "name": "auth_token", "value": "tok", "path": "/", "secure": true, "httpOnly": true}]
+        """
+        let parsedJSON = try CookieImportService.parseCookies(from: jsonCookies)
+        XCTAssertEqual(parsedJSON.count, 1)
+        XCTAssertTrue(parsedJSON[0].httpOnly)
+        XCTAssertTrue(parsedJSON[0].secure)
+    }
+
+    func testSpaceAndProxyConfigV082CodableBackwardCompatibility() throws {
+        let oldJSON = """
+        {
+          "kind": "http",
+          "host": "1.2.3.4",
+          "port": 8080,
+          "username": "u-{session}",
+          "password": "p-{rand}"
+        }
+        """
+        let decoded = try JSONDecoder().decode(ProxyConfig.self, from: Data(oldJSON.utf8))
+        XCTAssertNil(decoded.transitNodeLabel)
+        XCTAssertNil(decoded.enableIPv6)
+        var withSeed = decoded
+        withSeed.sessionSeed = "seed99"
+        let resolved = withSeed.resolvedForRuntime()
+        XCTAssertEqual(resolved.username, "u-seed99")
+        XCTAssertEqual(resolved.password, "p-seed99")
     }
 }
