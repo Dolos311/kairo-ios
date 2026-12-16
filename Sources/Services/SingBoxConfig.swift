@@ -65,33 +65,7 @@ enum SingBoxConfig {
         "metaaivm.com", "facebook.com", "meta.com", "fbcdn.net", "instagram.com",
     ]
 
-    /// 测速服务上 Clash API 的监听端口（只给测速配置用，
-    /// 127.0.0.1 本地回环，不设密码——只有本 App 能连到）。
-    /// 测速不再用 URLSession 穿 mixed 入站去测，改走内核自己的
-    /// urltest：`GET /proxies/proxy/delay?url=...&timeout=10000`。
-    /// 这是 SFI 的做法——内核测 HEAD，和 Clash / mihomo 默认的
-    /// url-test 是一套算法。
-    /// 【实话】这个数字**算代理握手**：sing-box 的 urltest 在 Dial
-    /// （TCP 连节点 + VLESS/VMess/AnyTLS 完整握手）之前就开始计时，
-    /// 只有 NeedHandshakeForWrite 为真才重置，而我们的协议里只有
-    /// Trojan 满足那个条件。所以测到的是：TCP + 完整代理握手 +
-    /// 到检测站点的 TLS 握手 + HEAD 一个来回，约 3–4 个 RTT。
-    /// 小火箭接近 TCP 级别（约 1 个 RTT），所以这个数字会是
-    /// 小火箭的约 2–4 倍。
-    /// v0.3.9 改了口径（见 CoreManager.testNode）：/delay 只判断
-    /// 节点能不能用，不计入显示的数字——显示的是 TCP 直连延迟，
-    /// 和小火箭同一个口径。以前拿 /delay 当显示的数字，慢节点
-    /// （小火箭里 1000–2000ms 的那些）光这条链路就要 6–8 秒，
-    /// 5 秒的超时直接判超时，真机上大批节点超时就是这么来的；
-    /// 现在超时放宽到 10 秒，只做能不能用的判断。
-    /// 以前注释里写“不算代理握手”是错的（2026-12-03 纠正）。
-    /// 测速地址必须是 https://：Clash API 会把 http:// 地址换成
-    /// 默认的 https://www.gstatic.com/generate_204（proxies.go），
-    /// 改成 http:// 等于白改，还会偷偷测 Google 的地址——
-    /// 我们不测 Google 服务。两次 /delay 也不会变暖：每次调用都
-    /// 重新 Dial（没开 multiplex 就没有 warm-up、没有连接复用），
-    /// 测两遍只是两遍冷启动。mihomo 的 unified-delay 是在一次
-    /// urlTest 里同连接发两次，我们调两次 API 做不到这一点。
+    /// 测速专用 Clash API 本地回环端口。
     static let clashAPIPort = 18101
 
     /// 节点 + 本地端口 → sing-box 配置 JSON 文本。
@@ -115,8 +89,23 @@ enum SingBoxConfig {
     /// 手机配好的 DNS，又快又稳。出站服务器自己的域名本来就
     /// 必须用本地 DNS 解析（没连上代理之前，解析它不能过代理），
     /// 所以这个改动浏览和测速都受益。
-    static func build(node: ProxyNode, localPort: Int, forSpeedTest: Bool = false) throws -> String {
-        let outbound = try outboundObject(for: node)
+    static func build(
+        node: ProxyNode,
+        transitNode: ProxyNode? = nil,
+        localPort: Int,
+        forSpeedTest: Bool = false,
+        enableIPv6: Bool = false,
+        sessionSeed: String? = nil
+    ) throws -> String {
+        var outbound = try outboundObject(for: node, tag: "proxy", sessionSeed: sessionSeed)
+        var outbounds: [[String: Any]] = []
+        if let transitNode {
+            let transitOutbound = try outboundObject(for: transitNode, tag: "transit", sessionSeed: sessionSeed)
+            outbound["detour"] = "transit"
+            outbounds = [outbound, transitOutbound, ["type": "direct", "tag": "direct"]]
+        } else {
+            outbounds = [outbound, ["type": "direct", "tag": "direct"]]
+        }
         var config: [String: Any] = [
             "log": ["level": "warn"],
             "dns": [
@@ -170,7 +159,7 @@ enum SingBoxConfig {
                 // 上面两条 rules 还在：AI 首页和 Meta 登录域名
                 // 永远走 proxy-dns（就算 final 以后又改了也一样）。
                 "final": forSpeedTest ? "local-dns" : "proxy-dns",
-                "strategy": "prefer_ipv4",
+                "strategy": enableIPv6 ? "prefer_ipv4" : "ipv4_only",
                 "independent_cache": true,
             ],
             "inbounds": [
@@ -179,10 +168,7 @@ enum SingBoxConfig {
                  "tcp_keep_alive": "30s",
                  "tcp_keep_alive_interval": "15s"],
             ],
-            "outbounds": [
-                outbound,
-                ["type": "direct", "tag": "direct"],
-            ],
+            "outbounds": outbounds,
             "route": [
                 // 浏览模式拒绝出站访问内网/回环/链路本地 IP（防网页探测 127.0.0.1:18001/18101 或局域网）；
                 // 不拦截任何公开域名，避免误伤登录与风控验证脚本。
@@ -237,23 +223,24 @@ enum SingBoxConfig {
 
     // MARK: - 出站
 
-    private static func outboundObject(for node: ProxyNode) throws -> [String: Any] {
-        var outbound = try buildRawOutbound(for: node)
-        // Dial Keep-Alive（sing-box 1.13+）：防止长时间不发消息时 NAT / 运营商掐断空闲 TCP 连接。
+    private static func outboundObject(for node: ProxyNode, tag: String, sessionSeed: String?) throws -> [String: Any] {
+        var outbound = try buildRawOutbound(for: node, tag: tag, sessionSeed: sessionSeed)
         outbound["tcp_keep_alive"] = "30s"
         outbound["tcp_keep_alive_interval"] = "15s"
         outbound["disable_tcp_keep_alive"] = false
         return outbound
     }
 
-    private static func buildRawOutbound(for node: ProxyNode) throws -> [String: Any] {
+    private static func buildRawOutbound(for node: ProxyNode, tag: String, sessionSeed: String?) throws -> [String: Any] {
+        let resolvedUser = ProxyConfig.resolvedPlaceholder(node.username, seed: sessionSeed)
+        let resolvedPass = ProxyConfig.resolvedPlaceholder(node.password, seed: sessionSeed)
         switch node.proto {
         case "vmess":
             guard let uuid = node.uuid, !uuid.isEmpty else {
                 throw ConfigError.missingField("vmess uuid")
             }
             var o: [String: Any] = [
-                "type": "vmess", "tag": "proxy",
+                "type": "vmess", "tag": tag,
                 "server": node.host, "server_port": node.port,
                 "uuid": uuid,
                 "security": node.cipher ?? "auto",
@@ -267,7 +254,7 @@ enum SingBoxConfig {
                 throw ConfigError.missingField("vless uuid")
             }
             var o: [String: Any] = [
-                "type": "vless", "tag": "proxy",
+                "type": "vless", "tag": tag,
                 "server": node.host, "server_port": node.port,
                 "uuid": uuid,
             ]
@@ -276,15 +263,14 @@ enum SingBoxConfig {
             if let t = try transportObject(for: node) { o["transport"] = t }
             return o
         case "trojan":
-            guard let password = node.password, !password.isEmpty else {
+            guard let password = resolvedPass, !password.isEmpty else {
                 throw ConfigError.missingField("trojan password")
             }
             var o: [String: Any] = [
-                "type": "trojan", "tag": "proxy",
+                "type": "trojan", "tag": tag,
                 "server": node.host, "server_port": node.port,
                 "password": password,
             ]
-            // Trojan 一定是 TLS；没填 SNI 或 SNI 为空串就用节点域名。
             var tls: [String: Any] = [
                 "enabled": true,
                 "server_name": effectiveSNI(for: node),
@@ -295,11 +281,7 @@ enum SingBoxConfig {
             if let t = try transportObject(for: node) { o["transport"] = t }
             return o
         case "anytls":
-            // AnyTLS（anytls/anytls-go）：TLS 代理协议，防 TLS-in-TLS 指纹。
-            // sing-box 1.11+ 原生出站，不用额外编译参数。
-            // tls 是必填的；订阅里写了 skip-cert-verify 就要带上 insecure，
-            // 不然证书和 SNI 对不上，握手直接失败。
-            guard let password = node.password, !password.isEmpty else {
+            guard let password = resolvedPass, !password.isEmpty else {
                 throw ConfigError.missingField("anytls password")
             }
             var tls: [String: Any] = [
@@ -309,21 +291,38 @@ enum SingBoxConfig {
             if let alpn = node.alpn, !alpn.isEmpty { tls["alpn"] = alpn }
             if node.skipCertVerify && node.allowInsecureConfirmed { tls["insecure"] = true }
             return [
-                "type": "anytls", "tag": "proxy",
+                "type": "anytls", "tag": tag,
                 "server": node.host, "server_port": node.port,
                 "password": password,
                 "tls": tls,
             ]
         case "ss", "shadowsocks":
-            guard let password = node.password, !password.isEmpty else {
+            guard let password = resolvedPass, !password.isEmpty else {
                 throw ConfigError.missingField("ss password")
             }
             return [
-                "type": "shadowsocks", "tag": "proxy",
+                "type": "shadowsocks", "tag": tag,
                 "server": node.host, "server_port": node.port,
-                "method": node.cipher ?? node.username ?? "aes-128-gcm",
+                "method": node.cipher ?? resolvedUser ?? "aes-128-gcm",
                 "password": password,
             ]
+        case "socks", "socks5":
+            var o: [String: Any] = [
+                "type": "socks", "tag": tag,
+                "server": node.host, "server_port": node.port,
+            ]
+            if let user = resolvedUser, !user.isEmpty { o["username"] = user }
+            if let pass = resolvedPass, !pass.isEmpty { o["password"] = pass }
+            return o
+        case "http":
+            var o: [String: Any] = [
+                "type": "http", "tag": tag,
+                "server": node.host, "server_port": node.port,
+            ]
+            if let user = resolvedUser, !user.isEmpty { o["username"] = user }
+            if let pass = resolvedPass, !pass.isEmpty { o["password"] = pass }
+            if let tls = tlsObject(for: node) { o["tls"] = tls }
+            return o
         default:
             throw ConfigError.unsupportedProtocol(node.proto)
         }
