@@ -1,51 +1,22 @@
 import Foundation
 import Network
 
-/// 节点测速：测节点通不通、延迟多少。
-///
-/// 做法是抄 Clash / SFI / v2rayNG 那一套
-/// （2026-12-03 四个项目对照过），v0.3.9 改了一版口径：
-/// 1. 先 TCP 探活（v2rayNG）：3 秒直连节点服务器，
-///    连不上就直接标死，不启动内核。
-///    量出的 TCP 延迟就是显示的数字：和小火箭同一个口径
-///    （约 1 个 RTT），跨 App 比快慢终于能直接比了。
-/// 2. 活的节点走内核自己的 urltest（Clash API /delay）：
-///    HEAD 请求穿节点出去——和 Clash / mihomo 默认的 url-test
-///    是一套算法。这一步只判断节点能不能用，不计入数字：
-///    【实话】它算代理握手（约 3–4 个 RTT），以前拿它当显示
-///    的数字，慢节点直接超时——v0.3.8 真机上大批节点超时
-///    就是这么来的（见 CoreManager.testNode 的注释）。
-/// 3. 兜底才是 URLSession 穿 mixed 入站的 HTTP 探针
-///    （httpLatency，下面那个）：Clash API 连不上时才用。
-/// 测速只发轻量请求，不发浏览流量。
+/// 节点测速：先并行 TCP 探活，再通过内核 urltest 验证可用性。
 enum SpeedTester {
-    /// HTTP 请求走代理配置，返回毫秒数；超时或不通返回 nil。
-    /// 兜底探针：只有 Clash API 连不上时才用（见 CoreManager）。
-    /// 用 Firefox 的连通性检测地址（detectportal.firefox.com/success.txt）：
-    /// 只返回一行 "success"，轻量，不发浏览流量。
-    /// 不用 Google 的 generate_204——我们的浏览器不连 Google 服务，
-    /// 测速也不例外（ungoogled-chromium 的思路）。
-    /// 注意用 http:// 而不是 https://：测速要测的是节点本身快不快，
-    /// 不是到检测站点的 TLS 握手有多快；TLS 握手又要多走 1-2 个
-    /// 来回，还会被检测站点的证书、DoH 解析拖慢——2026-12-03
-    /// 小火箭很快的节点到我们这儿全是 500ms+，一半原因就是它。
-    /// 浏览器本身还是全程 HTTPS，这里只是测速的探针。
-    /// （plain HTTP 要过 ATS，工程里已经开了
-    /// NSAllowsArbitraryLoadsInWebContent，见 project.yml。）
-    static func httpLatency(proxyConfigs: [ProxyConfiguration], timeout: TimeInterval = 10) async -> Int? {
-        guard !proxyConfigs.isEmpty else { return nil }
+    /// 通过代理发起轻量 HTTPS 连通探针，返回毫秒数；超时或不通返回 nil。
+    static func httpLatency(proxyConfigs: [ProxyConfiguration], targetURL: String = "https://detectportal.firefox.com/success.txt", timeout: TimeInterval = 6) async -> Int? {
+        guard !proxyConfigs.isEmpty, let url = URL(string: targetURL) else { return nil }
         let sessionConfig = URLSessionConfiguration.ephemeral
         sessionConfig.proxyConfigurations = proxyConfigs
         sessionConfig.waitsForConnectivity = false
         sessionConfig.timeoutIntervalForRequest = timeout
-        sessionConfig.timeoutIntervalForResource = timeout + 2
+        sessionConfig.timeoutIntervalForResource = timeout + 1.5
         let session = URLSession(configuration: sessionConfig)
         defer { session.invalidateAndCancel() }
-        guard let url = URL(string: "https://detectportal.firefox.com/success.txt") else { return nil }
         let start = Date()
         do {
             let (_, response) = try await session.data(from: url)
-            guard let code = (response as? HTTPURLResponse)?.statusCode, code == 204 || code == 200 else {
+            guard let code = (response as? HTTPURLResponse)?.statusCode, (200...499).contains(code), code != 407 else {
                 return nil
             }
             return Int(Date().timeIntervalSince(start) * 1000)
@@ -124,59 +95,66 @@ final class SpeedTestStore: ObservableObject {
 
     func result(for nodeID: UUID) -> Result? { results[nodeID] }
 
-    func test(node: ProxyNode) async {
+    func isUnavailable(_ node: ProxyNode) -> Bool {
+        guard AIRegionPolicy.isSupported(countryCode: node.country) else { return true }
+        if case .failed = results[node.id] { return true }
+        return false
+    }
+
+    func test(node: ProxyNode, targetURL: String? = nil) async {
         results[node.id] = .testing
         if node.needsCore {
-            // 协议节点：走内核的完整路径测（共用一个测速服务，重载配置）。
-            let (ms, error) = await CoreManager.shared.testNode(node)
+            let (ms, error) = await CoreManager.shared.testNode(node, targetURL: targetURL)
             if let ms {
                 results[node.id] = .ms(ms)
             } else {
                 results[node.id] = .failed(error ?? "节点不通")
             }
         } else {
-            let ms = await SpeedTester.tcpLatency(host: node.host, port: node.port)
+            let ms = await SpeedTester.tcpLatency(host: node.host, port: node.port, timeout: 2.5)
             results[node.id] = ms.map { .ms($0) } ?? .failed("节点不通或请求超时")
         }
     }
 
-    /// 长按订阅测速：一次测它下面所有节点。
-    /// 两阶段（mihomo 的 urltest 组就是并行测的，v2rayNG 也是
-    /// 先 TCP 探活再测）：
-    /// 1. 并行：HTTP / SOCKS5 节点直接 TCP 测；协议节点先 TCP
-    ///    探活（3 秒），死的直接标“连不上节点服务器”，不占内核——
-    ///    死节点以前要一个一个等 5-10 秒，现在并行 3 秒就筛完了。
-    ///    3 秒不是随便定的：小火箭里最慢的活节点有 2084ms 一个
-    ///    来回，1 秒的门会把这种慢但活着的节点直接判死。
-    /// 2. 串行：探活通过的协议节点，一个一个走内核测
-    ///    （共用一个测速服务，必须串行——并行会互相换配置，
-    ///    测出来的延迟就不是这个节点的了）。
-    /// 注意：test(node:) 里对协议节点还会再探活一次（很快，
-    /// 活节点一次 TCP 只要零点几秒），不影响。
-    func testAll(nodes: [ProxyNode]) async {
+    /// 加速批量测速：并行 TCP 预筛（1.8s）淘汰死节点，存活节点按 TCP 延迟从快到慢串行走内核探测。
+    func testAll(nodes: [ProxyNode], targetURL: String? = nil) async {
+        for node in nodes {
+            results[node.id] = .testing
+        }
         let direct = nodes.filter { !$0.needsCore }
         let core = nodes.filter { $0.needsCore }
-        let survivors: [ProxyNode] = await withTaskGroup(of: ProxyNode?.self) { group in
+        let survivors: [(node: ProxyNode, tcpMs: Int)] = await withTaskGroup(of: (ProxyNode, Int)?.self) { group in
             for node in direct {
-                group.addTask { await self.test(node: node); return nil }
+                group.addTask {
+                    await self.test(node: node, targetURL: targetURL)
+                    return nil
+                }
             }
             for node in core {
                 group.addTask {
-                    let alive = await SpeedTester.tcpLatency(host: node.host, port: node.port, timeout: 3) != nil
-                    if alive { return node }
+                    if let tcpMs = await SpeedTester.tcpLatency(host: node.host, port: node.port, timeout: 1.8) {
+                        return (node, tcpMs)
+                    }
                     await MainActor.run { self.results[node.id] = .failed("连不上节点服务器") }
                     return nil
                 }
             }
-            var out: [ProxyNode] = []
-            for await node in group {
-                if let node { out.append(node) }
+            var out: [(ProxyNode, Int)] = []
+            for await item in group {
+                if let item { out.append(item) }
             }
             return out
         }
-        for node in survivors {
-            await test(node: node)
+        for item in survivors.sorted(by: { $0.tcpMs < $1.tcpMs }) {
+            await test(node: item.node, targetURL: targetURL)
         }
+        let okCount = nodes.filter { if case .ms = results[$0.id] { return true }; return false }.count
+        let failCount = nodes.filter { if case .failed = results[$0.id] { return true }; return false }.count
+        RuntimeAuditLog.shared.record(
+            module: "SpeedTest",
+            status: okCount > 0 ? .ok : .warn,
+            detail: "total=\(nodes.count) ok=\(okCount) failed=\(failCount) targetAI=\(targetURL != nil)"
+        )
     }
 
     /// 真实测量当前活动空间正在使用的代理延迟（经实际代理配置发起轻量 HTTPS 探针，绝不造假）。
