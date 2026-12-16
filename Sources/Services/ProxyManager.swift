@@ -184,6 +184,7 @@ enum ProxyManager {
     }
 
     static func proxyConfigurations(for config: ProxyConfig) throws -> [ProxyConfiguration] {
+        let config = config.resolvedForRuntime()
         switch config.kind {
         case .none:
             throw ProxyError.noProxyConfigured
@@ -1042,7 +1043,7 @@ enum ProxyManager {
         configuration.timeoutIntervalForResource = 35
         configuration.httpAdditionalHeaders = [
             "Accept": "text/plain, application/json, application/yaml, text/yaml, */*",
-            "User-Agent": "Kairo/0.8.1"
+            "User-Agent": "Kairo/\(AppVersion.current)"
         ]
         let redirectGuard = SubscriptionRedirectGuard(
             allowedHost: originalHost,
