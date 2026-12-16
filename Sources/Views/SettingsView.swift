@@ -53,7 +53,7 @@ struct SettingsView: View {
 
                 Section("关于") {
                     Button("致谢与参考项目") { showCredits = true }
-                    Text("Kairo v0.8.1")
+                    Text("Kairo v\(AppVersion.current) (Build \(AppVersion.build))")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
