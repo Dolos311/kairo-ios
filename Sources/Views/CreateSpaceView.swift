@@ -50,6 +50,15 @@ struct CreateSpaceView: View {
     @State private var validationChecks: [SpaceValidator.Check]? = nil
     @State private var lockdownMode = false
     @State private var canvasFarbling = false
+    @State private var onlyShowAvailable = false
+    @State private var transitSubscriptionID: UUID?
+    @State private var transitNodeID: UUID?
+    @State private var enableIPv6 = false
+    @State private var sessionSeed = ""
+    @State private var webZoomPercent = 100
+    @State private var showCookieImport = false
+    @State private var cookieInputText = ""
+    @State private var cookieImportStatus: String?
     @State private var onboardingSpace: Space?
     @State private var showSubscriptionsSheet = false
     @State private var regionGeneration: UInt64 = 0
@@ -191,7 +200,6 @@ struct CreateSpaceView: View {
                     }
                 }
 
-                // 代理：从订阅里挑
                 Section("代理") {
                     if subscriptionStore.subscriptions.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
@@ -205,9 +213,24 @@ struct CreateSpaceView: View {
                             .buttonStyle(.bordered)
                         }
                     } else {
+                        Toggle("仅显示可用节点", isOn: $onlyShowAvailable)
+                        Button("测速全部可用节点") {
+                            let allSupported = subscriptionStore.subscriptions.flatMap { sub in
+                                sub.nodes.filter { AIRegionPolicy.isSupported(countryCode: $0.country) }
+                            }
+                            let target = (ai == .custom ? normalizedCustomURL() : ai.homepageURL)
+                            Task { await speedTestStore.testAll(nodes: allSupported, targetURL: target) }
+                        }
+                        .font(.footnote)
+
                         ForEach(subscriptionStore.subscriptions) { sub in
-                            let availableNodes = sub.nodes
+                            let supportedNodes = sub.nodes
                                 .filter { AIRegionPolicy.isSupported(countryCode: $0.country) }
+                                .filter { node in
+                                    if !onlyShowAvailable { return true }
+                                    if case .failed = speedTestStore.result(for: node.id) { return false }
+                                    return true
+                                }
                                 .sorted { a, b in
                                     let la: Int = { if case .ms(let v) = speedTestStore.result(for: a.id) { return v }; return Int.max }()
                                     let lb: Int = { if case .ms(let v) = speedTestStore.result(for: b.id) { return v }; return Int.max }()
@@ -221,7 +244,11 @@ struct CreateSpaceView: View {
                                     else { expandedSubscriptionIDs.remove(sub.id) }
                                 }
                             )) {
-                                ForEach(availableNodes) { node in
+                                ForEach(supportedNodes) { node in
+                                    let isFailed: Bool = {
+                                        if case .failed = speedTestStore.result(for: node.id) { return true }
+                                        return false
+                                    }()
                                     Button {
                                         selectedSubscriptionID = sub.id
                                         selectedNodeID = node.id
@@ -233,14 +260,18 @@ struct CreateSpaceView: View {
                                             VStack(alignment: .leading, spacing: 2) {
                                                 Text(node.label)
                                                     .lineLimit(1)
-                                                    .foregroundStyle(.primary)
+                                                    .foregroundStyle(isFailed ? .tertiary : .primary)
                                                 Text("\(node.proto.uppercased()) · \(node.host):\(node.port)")
-                                                    .font(.caption).foregroundStyle(.secondary)
+                                                    .font(.caption).foregroundStyle(isFailed ? .tertiary : .secondary)
                                                 if let sharedOwner = store.spaces.first(where: {
                                                     $0.id != existing?.id && $0.proxy.nodeLabel == node.label
                                                 }) {
                                                     Text("已被「\(sharedOwner.name)」使用，建议一空间一节点")
                                                         .font(.caption).foregroundStyle(.orange)
+                                                }
+                                                if isFailed {
+                                                    Text("不可用")
+                                                        .font(.caption2).foregroundStyle(.secondary)
                                                 }
                                                 nodeLatencyView(for: node)
                                             }
@@ -251,9 +282,11 @@ struct CreateSpaceView: View {
                                         }
                                     }
                                     .buttonStyle(.plain)
+                                    .disabled(isFailed)
                                     .contextMenu {
                                         Button("测速") {
-                                            Task { await speedTestStore.test(node: node) }
+                                            let target = (ai == .custom ? normalizedCustomURL() : ai.homepageURL)
+                                            Task { await speedTestStore.test(node: node, targetURL: target) }
                                         }
                                     }
                                 }
@@ -273,12 +306,13 @@ struct CreateSpaceView: View {
                                     .foregroundStyle(.secondary)
                                 }
                             } label: {
-                                Text("\(sub.name)（AI 可用 \(availableNodes.count) / 共 \(sub.nodes.count) 个）")
+                                Text("\(sub.name)（可用 \(supportedNodes.count) / 共 \(sub.nodes.count) 个）")
                                     .font(.caption).fontWeight(.semibold)
                                     .foregroundStyle(.secondary)
                                     .contextMenu {
                                         Button("测速 AI 可用节点") {
-                                            Task { await speedTestStore.testAll(nodes: availableNodes) }
+                                            let target = (ai == .custom ? normalizedCustomURL() : ai.homepageURL)
+                                            Task { await speedTestStore.testAll(nodes: supportedNodes, targetURL: target) }
                                         }
                                     }
                             }
@@ -286,8 +320,57 @@ struct CreateSpaceView: View {
                     }
                 }
 
-                // 校验结果：点“创建并进入”先跑一遍，哪一步不过写清原因，
-                // 不通过就不进浏览器。
+                Section {
+                    DisclosureGroup("高级网络与会话工具") {
+                        Picker("前置中转节点（两跳）", selection: Binding(
+                            get: { transitNodeID },
+                            set: { newID in
+                                transitNodeID = newID
+                                if let newID {
+                                    transitSubscriptionID = subscriptionStore.subscriptions.first(where: { $0.nodes.contains(where: { $0.id == newID }) })?.id
+                                } else {
+                                    transitSubscriptionID = nil
+                                }
+                            }
+                        )) {
+                            Text("无中转（直连落地节点）").tag(UUID?.none)
+                            ForEach(subscriptionStore.subscriptions) { sub in
+                                ForEach(sub.nodes.filter { $0.id != selectedNodeID && !speedTestStore.isUnavailable($0) }) { node in
+                                    Text("\(sub.name) · \(node.label)").tag(Optional(node.id))
+                                }
+                            }
+                        }
+                        .pickerStyle(.menu)
+
+                        Toggle("允许 IPv6 路由（默认关闭防泄漏）", isOn: $enableIPv6)
+
+                        HStack {
+                            Text("动态会话种子")
+                            Spacer()
+                            Text(sessionSeed.isEmpty ? "自动" : sessionSeed)
+                                .font(.caption).foregroundStyle(.secondary)
+                            Button("刷新 {session}") {
+                                sessionSeed = ProxyConfig.generateSessionSeed()
+                            }
+                            .font(.caption)
+                        }
+
+                        Picker("网页缩放", selection: $webZoomPercent) {
+                            ForEach([80, 90, 100, 110, 125], id: \.self) { pct in
+                                Text("\(pct)%").tag(pct)
+                            }
+                        }
+                        .pickerStyle(.menu)
+
+                        if isEdit {
+                            Button("导入 Cookie（仅限当前 AI 域名）") {
+                                cookieImportStatus = nil
+                                showCookieImport = true
+                            }
+                        }
+                    }
+                }
+
                 if validating || validationChecks != nil {
                     Section("校验") {
                         if validating {
@@ -363,6 +446,44 @@ struct CreateSpaceView: View {
                     }
                 )
                 .environmentObject(subscriptionStore)
+            }
+            .sheet(isPresented: $showCookieImport) {
+                NavigationStack {
+                    Form {
+                        Section("粘贴 Netscape cookies.txt 或 JSON Cookie 数组") {
+                            TextEditor(text: $cookieInputText)
+                                .frame(minHeight: 160)
+                                .font(.caption.monospaced())
+                        }
+                        if let cookieImportStatus {
+                            Section {
+                                Text(cookieImportStatus).font(.footnote)
+                            }
+                        }
+                        Section {
+                            Button("导入到当前空间") {
+                                guard let existing else { return }
+                                Task {
+                                    do {
+                                        let count = try await CookieImportService.importCookies(from: cookieInputText, into: existing)
+                                        cookieImportStatus = "已导入 \(count) 条 \(existing.ai.label) 域名 Cookie。"
+                                        cookieInputText = ""
+                                    } catch {
+                                        cookieImportStatus = "导入失败：\(error.localizedDescription)"
+                                    }
+                                }
+                            }
+                            .disabled(cookieInputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    }
+                    .navigationTitle("导入 Cookie")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("关闭") { showCookieImport = false }
+                        }
+                    }
+                }
             }
             .sheet(isPresented: $showSubscriptionsSheet) {
                 NavigationStack {
@@ -455,11 +576,20 @@ struct CreateSpaceView: View {
         fingerprint = existing.fingerprint
         lockdownMode = existing.lockdownMode
         canvasFarbling = existing.canvasFarbling
+        enableIPv6 = existing.proxy.enableIPv6 ?? false
+        sessionSeed = existing.proxy.sessionSeed ?? ""
+        webZoomPercent = existing.webZoomPercent ?? 100
         if let subID = UUID(uuidString: existing.proxy.subscriptionID ?? ""),
            let label = existing.proxy.nodeLabel,
            let matchedNode = subscriptionStore.node(subscriptionID: subID, label: label) {
             selectedSubscriptionID = subID
             selectedNodeID = matchedNode.id
+        }
+        if let tSubID = UUID(uuidString: existing.proxy.transitSubscriptionID ?? ""),
+           let tLabel = existing.proxy.transitNodeLabel,
+           let tNode = subscriptionStore.node(subscriptionID: tSubID, label: tLabel) {
+            transitSubscriptionID = tSubID
+            transitNodeID = tNode.id
         }
     }
 
@@ -479,7 +609,15 @@ struct CreateSpaceView: View {
         } else {
             index = store.spaces.count
         }
-        let cfg = SpaceStore.proxyConfig(for: node, subscriptionID: subID, spaceIndex: index)
+        var cfg = SpaceStore.proxyConfig(for: node, subscriptionID: subID, spaceIndex: index)
+        if let tSubID = transitSubscriptionID,
+           let tNodeID = transitNodeID,
+           let tNode = subscriptionStore.subscription(id: tSubID)?.nodes.first(where: { $0.id == tNodeID }) {
+            cfg.transitSubscriptionID = tSubID.uuidString
+            cfg.transitNodeLabel = tNode.label
+        }
+        cfg.enableIPv6 = enableIPv6
+        cfg.sessionSeed = sessionSeed.isEmpty ? nil : sessionSeed
         return cfg
     }
 
@@ -552,6 +690,7 @@ struct CreateSpaceView: View {
             existing.proxyEnabled = proxy.kind != .none
             existing.lockdownMode = lockdownMode
             existing.canvasFarbling = canvasFarbling
+            existing.webZoomPercent = webZoomPercent
             store.updateSpace(existing)
             if aiChanged {
                 // 先清空旧 AI 登录态与更新首页，再切换到该空间，避免 WebView 与擦除操作竞态。
@@ -576,7 +715,7 @@ struct CreateSpaceView: View {
         } else {
             guard let fingerprint else { return }
             CrashTrace.log("CreateSpace.performSave open onboarding sheet")
-            let draft = Space(
+            var draft = Space(
                 name: name.trimmingCharacters(in: .whitespaces),
                 colorHex: "#5B8DEF",
                 emoji: emoji,
@@ -589,6 +728,7 @@ struct CreateSpaceView: View {
                 lockdownMode: lockdownMode,
                 canvasFarbling: canvasFarbling
             )
+            draft.webZoomPercent = webZoomPercent
             onboardingSpace = draft
             return
         }
