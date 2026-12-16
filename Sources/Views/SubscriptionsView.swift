@@ -138,6 +138,8 @@ private struct SubscriptionDetailView: View {
     @State private var switchingNodeID: UUID?
     @State private var errorMessage: String?
     @State private var pendingInsecureNode: ProxyNode?
+    @State private var onlyShowAvailable = false
+    @State private var testTargetAI: AIProvider? = nil
 
     private var liveSubscription: Subscription {
         subscriptionStore.subscription(id: subscription.id) ?? subscription
@@ -149,16 +151,30 @@ private struct SubscriptionDetailView: View {
                 Text(errorMessage).font(.footnote).foregroundStyle(.red)
             }
             Section {
-                Button("测速全部节点") {
-                    Task { await speedTestStore.testAll(nodes: liveSubscription.nodes) }
+                Picker("测速目标", selection: $testTargetAI) {
+                    Text("通用（快速探针）").tag(AIProvider?.none)
+                    ForEach([AIProvider.muse, .chatgpt, .claude, .grok], id: \.self) { provider in
+                        Text(provider.label).tag(Optional(provider))
+                    }
                 }
-                Text("测速只发一个轻量请求，不发浏览流量。协议节点测的是走内核的完整路径；HTTP / SOCKS5 节点测的是直连节点服务器的延迟。")
+                .pickerStyle(.menu)
+                Toggle("仅显示可用节点", isOn: $onlyShowAvailable)
+                Button("测速全部节点") {
+                    let target = testTargetAI?.homepageURL
+                    Task { await speedTestStore.testAll(nodes: liveSubscription.nodes, targetURL: target) }
+                }
+                Text("并行探活 + 内核测速；不可用节点自动置灰且禁止选择，长按可单独重测。")
                     .font(.footnote).foregroundStyle(.secondary)
             }
-            ForEach(liveSubscription.nodes) { node in
+            ForEach(liveSubscription.nodes.filter { !onlyShowAvailable || !speedTestStore.isUnavailable($0) }) { node in
                 let isCurrent = store.activeSpace?.proxy.subscriptionID == subscription.id.uuidString && store.activeSpace?.proxy.nodeLabel == node.label
                 let isSwitching = switchingNodeID == node.id
                 let regionSupported = AIRegionPolicy.isSupported(countryCode: node.country)
+                let isFailed: Bool = {
+                    if case .failed = speedTestStore.result(for: node.id) { return true }
+                    return false
+                }()
+                let unavailable = !regionSupported || isFailed
                 Button {
                     if node.skipCertVerify && !node.allowInsecureConfirmed {
                         pendingInsecureNode = node
@@ -171,9 +187,9 @@ private struct SubscriptionDetailView: View {
                             Text(node.label)
                                 .font(.body)
                                 .lineLimit(1)
-                                .foregroundStyle(regionSupported ? .primary : .secondary)
+                                .foregroundStyle(unavailable ? .tertiary : .primary)
                             Text("\(node.proto.uppercased()) · \(node.host):\(node.port)")
-                                .font(.caption).foregroundStyle(.secondary)
+                                .font(.caption).foregroundStyle(unavailable ? .tertiary : .secondary)
                             if node.skipCertVerify {
                                 Text(node.allowInsecureConfirmed
                                      ? "已确认跳过代理 TLS 证书校验（网站 HTTPS 仍校验）"
@@ -182,8 +198,11 @@ private struct SubscriptionDetailView: View {
                                     .foregroundStyle(.orange)
                             }
                             if !regionSupported {
-                                Text("AI 不支持该地区（\(node.country ?? "受限")）")
+                                Text("不可用 · AI 不支持该地区（\(node.country ?? "受限")）")
                                     .font(.caption).foregroundStyle(.red)
+                            } else if isFailed {
+                                Text("不可用")
+                                    .font(.caption2).foregroundStyle(.secondary)
                             }
                         }
                         Spacer()
@@ -198,11 +217,10 @@ private struct SubscriptionDetailView: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .disabled(isSwitching || !regionSupported)
-                // 长按一个节点，单独测它或管理代理 TLS 校验策略。
+                .disabled(isSwitching || unavailable)
                 .contextMenu {
                     Button("测速") {
-                        Task { await speedTestStore.test(node: node) }
+                        Task { await speedTestStore.test(node: node, targetURL: testTargetAI?.homepageURL) }
                     }
                     if node.skipCertVerify {
                         Button(node.allowInsecureConfirmed ? "恢复代理 TLS 证书校验" : "确认跳过代理 TLS 证书校验") {
