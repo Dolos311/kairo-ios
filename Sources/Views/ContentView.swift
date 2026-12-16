@@ -88,6 +88,10 @@ struct ContentView: View {
                             }
                         }
 
+                        if let email = space.accountEmail, !email.isEmpty {
+                            Text("\(space.ai.label) · \(email)")
+                        }
+
                         if browserState.canGoBack {
                             Section("网页导航") {
                                 Button {
@@ -101,6 +105,22 @@ struct ContentView: View {
                                     Label("回到空间首页", systemImage: "house")
                                 }
                             }
+                        }
+
+                        Menu {
+                            ForEach([80, 90, 100, 110, 125], id: \.self) { pct in
+                                Button {
+                                    store.updateWebZoom(pct, for: space.id)
+                                } label: {
+                                    if (space.webZoomPercent ?? 100) == pct {
+                                        Label("\(pct)%", systemImage: "checkmark")
+                                    } else {
+                                        Text("\(pct)%")
+                                    }
+                                }
+                            }
+                        } label: {
+                            Label("网页缩放：\(space.webZoomPercent ?? 100)%", systemImage: "textformat.size")
                         }
 
                         if browserState.sessionIssue != nil {
