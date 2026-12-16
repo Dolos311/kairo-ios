@@ -17,6 +17,11 @@ struct SpacesView: View {
                         SpaceAvatarView(space: space, size: 44)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(space.name).font(.body)
+                            if let email = space.accountEmail, !email.isEmpty {
+                                Text("\(space.ai.label) · \(email)")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
                             Text(space.proxy.nodeLabel ?? "未联网")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
