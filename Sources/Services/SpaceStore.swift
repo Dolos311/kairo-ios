@@ -164,6 +164,70 @@ final class SpaceStore: ObservableObject {
         save()
     }
 
+    func updateAccountEmail(_ email: String?, for spaceID: UUID) {
+        guard let i = spaces.firstIndex(where: { $0.id == spaceID }) else { return }
+        let cleaned = email?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = (cleaned?.isEmpty == false) ? cleaned : nil
+        guard spaces[i].accountEmail != normalized else { return }
+        spaces[i].accountEmail = normalized
+        save()
+    }
+
+    func updateWebZoom(_ percent: Int, for spaceID: UUID) {
+        guard let i = spaces.firstIndex(where: { $0.id == spaceID }) else { return }
+        let clamped = max(80, min(125, percent))
+        guard (spaces[i].webZoomPercent ?? 100) != clamped else { return }
+        spaces[i].webZoomPercent = clamped
+        save()
+    }
+
+    func resolveTransitNode(for space: Space, subscriptionStore: SubscriptionStore) -> ProxyNode? {
+        guard let subIDStr = space.proxy.transitSubscriptionID,
+              let subID = UUID(uuidString: subIDStr),
+              let label = space.proxy.transitNodeLabel else { return nil }
+        return subscriptionStore.node(subscriptionID: subID, label: label)
+    }
+
+    /// 离线页一键切换同地区可用节点（优先选择测速最快的存活节点）。
+    func switchToBackupNodeInSameRegion(
+        for spaceID: UUID,
+        subscriptionStore: SubscriptionStore,
+        speedTestStore: SpeedTestStore
+    ) async -> (switched: Bool, message: String) {
+        guard let space = spaces.first(where: { $0.id == spaceID }) else {
+            return (false, "未找到目标空间")
+        }
+        let targetCountry = (space.proxy.country ?? space.pinnedExitCountry)?.uppercased()
+        let candidates = subscriptionStore.subscriptions.flatMap { sub in
+            sub.nodes.map { (subID: sub.id, node: $0) }
+        }.filter { item in
+            let node = item.node
+            guard node.label != space.proxy.nodeLabel else { return false }
+            guard AIRegionPolicy.isSupported(countryCode: node.country) else { return false }
+            if case .failed = speedTestStore.result(for: node.id) { return false }
+            if let targetCountry, !targetCountry.isEmpty {
+                return node.country?.uppercased() == targetCountry
+            }
+            return space.fingerprint.isCoherent(with: node.country)
+        }.sorted { a, b in
+            let la: Int = { if case .ms(let v) = speedTestStore.result(for: a.node.id) { return v }; return Int.max }()
+            let lb: Int = { if case .ms(let v) = speedTestStore.result(for: b.node.id) { return v }; return Int.max }()
+            return la < lb
+        }
+        guard !candidates.isEmpty else {
+            return (false, "同地区暂无其他可用节点，请在设置中导入或测速节点")
+        }
+        for candidate in candidates.prefix(3) {
+            do {
+                try await applyProxy(node: candidate.node, subscriptionID: candidate.subID, to: space)
+                return (true, "已切换至 \(candidate.node.label)")
+            } catch {
+                continue
+            }
+        }
+        return (false, "同地区备选节点均未通过连通性校验")
+    }
+
     /// 事务化应用代理配置：
     /// 1) 保存旧空间配置与旧内核节点；2) 暂存并验证新节点；3) 全部通过后再提交；
     /// 4) 失败时恢复旧节点、重启/重载旧内核并重新验证旧节点与数据仓库；
@@ -176,7 +240,11 @@ final class SpaceStore: ObservableObject {
         let resolvedOldNode: ProxyNode? = previousNode ?? previousSpace.lastAppliedNode ?? (coreBackup?.id == previousSpace.id ? coreBackup?.node : nil)
 
         var updated = previousSpace
-        let cfg = Self.proxyConfig(for: node, subscriptionID: subscriptionID, spaceIndex: index)
+        var cfg = Self.proxyConfig(for: node, subscriptionID: subscriptionID, spaceIndex: index)
+        cfg.transitNodeLabel = previousSpace.proxy.transitNodeLabel
+        cfg.transitSubscriptionID = previousSpace.proxy.transitSubscriptionID
+        cfg.enableIPv6 = previousSpace.proxy.enableIPv6
+        cfg.sessionSeed = previousSpace.proxy.sessionSeed
         updated.proxy = cfg
         updated.proxyEnabled = true
         updated.lastAppliedNode = (node.kind == .none ? nil : node)
@@ -379,9 +447,10 @@ final class SpaceStore: ObservableObject {
         let isActiveTarget = (activeSpaceID == nil || activeSpaceID == spaceID)
         let dataStore = WKWebsiteDataStore(forIdentifier: target.dataStoreID)
 
+        let transitNode = resolveTransitNode(for: target, subscriptionStore: subscriptionStore)
         if target.proxy.kind == .local, let node = resolvedNode {
             if isActiveTarget {
-                let (alive, coreErr) = await CoreManager.shared.ensureSpaceCoreAlive(for: target, node: node)
+                let (alive, coreErr) = await CoreManager.shared.ensureSpaceCoreAlive(for: target, node: node, transitNode: transitNode)
                 guard alive else {
                     dataStore.proxyConfigurations = []
                     CoreManager.shared.stopCore(for: target)
