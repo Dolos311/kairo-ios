@@ -1,5 +1,14 @@
 import Foundation
 
+enum AppVersion {
+    static var current: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.8.2"
+    }
+    static var build: String {
+        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "82"
+    }
+}
+
 /// 一个空间只属于一个 AI：Muse、ChatGPT、Claude、Grok，
 /// 或者用户自己填的网址。不只是 Muse——以后就是浏览器，
 /// 哪个 AI 都是一个网页，登录官网就能聊。
@@ -57,6 +66,30 @@ enum AIProvider: String, CaseIterable, Codable {
 
     /// 这个空间允许打开的 AI 域名（自己的聊天 + 认证域名）。
     var allowedHosts: [String] { chatHosts + authHosts }
+
+    /// 导入 Cookie 时允许的域名白名单，防止无关站点数据混入空间。
+    var allowedCookieDomains: [String] {
+        switch self {
+        case .muse: return ["muse.ai", "meta.ai", "meta.com", "facebook.com", "metaaivm.com"]
+        case .chatgpt: return ["chatgpt.com", "openai.com", "auth.openai.com", "platform.openai.com"]
+        case .claude: return ["claude.ai", "anthropic.com", "console.anthropic.com"]
+        case .grok: return ["grok.com", "x.ai", "x.com"]
+        case .custom: return []
+        }
+    }
+
+    func cookieDomainAllowed(_ rawDomain: String, customHost: String?) -> Bool {
+        let domain = rawDomain.trimmingCharacters(in: CharacterSet(charactersIn: ". ")).lowercased()
+        guard !domain.isEmpty else { return false }
+        let targets: [String]
+        if self == .custom {
+            guard let customHost, !customHost.isEmpty else { return false }
+            targets = [customHost.lowercased()]
+        } else {
+            targets = allowedCookieDomains
+        }
+        return targets.contains { domain == $0 || domain.hasSuffix("." + $0) }
+    }
 
     /// 所有 AI 的域名合集（导航守卫的黑名单底本）。
     static var allAIHosts: [(host: String, provider: AIProvider)] {
@@ -119,6 +152,10 @@ struct Space: Identifiable, Codable, Equatable {
     var lockdownMode: Bool = false
     /// 是否启用 Canvas/Audio 1-bit 微扰（默认关闭以兼容 Cloudflare Turnstile；同机多空间隔离靠独立数据仓库与独立 IP）。
     var canvasFarbling: Bool = false
+    /// 自动识别的当前空间已登录账号（邮箱或用户名，仅本地展示）。
+    var accountEmail: String? = nil
+    /// 空间专属网页缩放百分比（80–125，默认 100）。
+    var webZoomPercent: Int? = nil
 
     /// 自定义空间的域名（homepageURL 的 host），导航守卫用。
     var customHost: String? {
@@ -519,16 +556,43 @@ enum ProxyRegion: String, CaseIterable, Codable {
 /// - `.none`: offline. The WebView is never created direct.
 struct ProxyConfig: Codable, Equatable {
     var kind: Kind
-    var host: String?         // upstream node host (http / socks5)
-    var port: Int?            // upstream node port
-    var username: String?     // proxy auth; password lives in the Keychain
-    var password: String?     // v0.1 placeholder — v0.2 moves this to the Keychain, never spaces.json
-    var localPort: Int?       // e.g. 18001 — in-process core listener for this Space
-    var nodeLabel: String?    // e.g. "US · Node 1"
-    var country: String?      // e.g. "US", used for coherence check
+    var host: String?
+    var port: Int?
+    var username: String?
+    var password: String?
+    var localPort: Int?
+    var nodeLabel: String?
+    var country: String?
     var subscriptionID: String?
+    /// 两跳链式代理的前置低延迟中转节点（sing-box outbound detour）。
+    var transitNodeLabel: String? = nil
+    var transitSubscriptionID: String? = nil
+    /// 是否允许 IPv6（默认关闭，使用 ipv4_only 避免双栈节点 IPv6 泄漏）。
+    var enableIPv6: Bool? = nil
+    /// 动态家宽粘性会话种子（替换代理用户名/密码中的 {session} 与 {rand} 占位符）。
+    var sessionSeed: String? = nil
 
     enum Kind: String, Codable { case none, http, socks5, local }
 
     static let none = ProxyConfig(kind: .none, host: nil, port: nil, username: nil, password: nil, localPort: nil, nodeLabel: nil, country: nil, subscriptionID: nil)
+
+    static func generateSessionSeed() -> String {
+        String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8)).lowercased()
+    }
+
+    static func resolvedPlaceholder(_ value: String?, seed: String?) -> String? {
+        guard let value, !value.isEmpty else { return value }
+        guard value.contains("{session}") || value.contains("{rand}") else { return value }
+        let token = (seed?.isEmpty == false) ? seed! : generateSessionSeed()
+        return value
+            .replacingOccurrences(of: "{session}", with: token)
+            .replacingOccurrences(of: "{rand}", with: token)
+    }
+
+    func resolvedForRuntime() -> ProxyConfig {
+        var copy = self
+        copy.username = Self.resolvedPlaceholder(username, seed: sessionSeed)
+        copy.password = Self.resolvedPlaceholder(password, seed: sessionSeed)
+        return copy
+    }
 }
