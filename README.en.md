@@ -136,3 +136,20 @@ laws and regulations of your region when using it. The isolation and
 anti-association mechanisms are intended to protect account boundaries
 and privacy, and do not constitute an absolute guarantee of immunity
 from platform risk-control policies.
+
+## Contributors
+
+- Dolos311
+- Gemini
+
+See `CONTRIBUTORS.md` for the full list.
+
+## License
+
+This project is licensed under the
+[GNU General Public License v3.0](LICENSE) (GPL-3.0).
+GPL-3.0 permits commercial use; use, modification, and distribution
+must comply with the GPL-3.0 terms, including preserving copyright
+and license notices and providing the corresponding source code when
+distributing. The bundled sing-box libbox is also licensed under
+GPL-3.0.
