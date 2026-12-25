@@ -207,7 +207,8 @@ struct BrowserView: View {
                 .liquidGlassBar()
                 .padding(.horizontal, 20)
             } else if browserState.readyStages.canMountWebView {
-                MuseWebView(space: space, state: browserState, onAccountDetected: { email in
+                ZStack(alignment: .top) {
+                    MuseWebView(space: space, state: browserState, onAccountDetected: { email in
                     store.updateAccountEmail(email, for: space.id)
                 }, onProcessTerminate: {
                     let expectedSpaceID = space.id
@@ -229,6 +230,16 @@ struct BrowserView: View {
                 })
                     .id(proxySignature)
                     .ignoresSafeArea(edges: .bottom)
+                    if let collisions = store.exitIPCollisions[space.id], !collisions.isEmpty {
+                        Label("出口 IP 与「\(collisions.joined(separator: "、"))」相同，注意防关联", systemImage: "exclamationmark.shield")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .liquidGlassBar()
+                            .padding(.top, 8)
+                    }
+                }
             } else {
                 ProgressView(statusText)
             }
@@ -307,11 +318,12 @@ struct BrowserView: View {
                     browserState.readyStages.exitVerified = true
 
                     // 后台轻校验出口 IP 是否漂移或落入限制区；一旦失败立即断网并失效缓存。
+                    let fastResumeSeq = store.switchSeq
                     quickExitTask?.cancel()
                     quickExitTask = Task {
                         let quick = await ProxyManager.quickExitIPCheck(proxy: space.proxy)
                         guard !Task.isCancelled,
-                              store.activeSpaceID == expectedSpaceID,
+                              store.isCurrentSwitch(fastResumeSeq, spaceID: expectedSpaceID),
                               browserState.switchGeneration == expectedGen,
                               browserState.proxyAttemptGeneration == expectedAttemptGen else { return }
                         if quick.ip == nil && quick.countryCode == nil {
@@ -353,12 +365,29 @@ struct BrowserView: View {
                 }
 
                 statusText = "正在校验出口 IP 与地区一致性…"
+                let expectedSwitchSeq = store.switchSeq
                 CrashTrace.log("BrowserView.task IPPurityCheck")
                 let purity = await ProxyManager.checkIPPurity(proxy: space.proxy)
-                guard purity.isAllowed else {
-                    CoreManager.shared.stopCore(for: space)
-                    dataStore.proxyConfigurations = []
-                    throw ProxyManager.ProxyError.unsupportedRegion(purity.blockedReason ?? "出口 IP 未通过安全校验，已断开")
+                guard !Task.isCancelled, store.isCurrentSwitch(expectedSwitchSeq, spaceID: expectedSpaceID) else { return }
+                let isProbeTimeoutOnly = purity.exitIP == nil
+                    && purity.countryCode == nil
+                    && (purity.blockedReason?.contains("多源 IP 检测均不可达或超时") == true)
+                if !purity.isAllowed {
+                    if isProbeTimeoutOnly {
+                        // 第三方查 IP 站超时但代理隧道可能正常：先实测目标 AI 首页可达性，避免误杀慢节点。
+                        let homepageFailure = await ProxyManager.healthCheckFailure(proxy: space.proxy, urlString: space.homepageURL)
+                        if let homepageFailure {
+                            CoreManager.shared.stopCore(for: space)
+                            dataStore.proxyConfigurations = []
+                            RuntimeAuditLog.shared.record(module: "ExitVerify", status: .error, detail: "ipProbeTimeout+homepageFail=\(homepageFailure)")
+                            throw ProxyManager.ProxyError.proxyUnreachable(homepageFailure)
+                        }
+                        RuntimeAuditLog.shared.record(module: "ExitVerify", status: .warn, detail: "ipProbeTimeout_homepageOK_keepProxy")
+                    } else {
+                        CoreManager.shared.stopCore(for: space)
+                        dataStore.proxyConfigurations = []
+                        throw ProxyManager.ProxyError.unsupportedRegion(purity.blockedReason ?? "出口 IP 未通过安全校验，已断开")
+                    }
                 }
                 if let cc = purity.countryCode, !space.fingerprint.isCoherent(with: cc) {
                     CoreManager.shared.stopCore(for: space)
@@ -385,7 +414,7 @@ struct BrowserView: View {
                     }
                 }
                 guard !Task.isCancelled,
-                      store.activeSpaceID == expectedSpaceID,
+                      store.isCurrentSwitch(expectedSwitchSeq, spaceID: expectedSpaceID),
                       browserState.switchGeneration == expectedGen else { return }
                 CrashTrace.log("BrowserView.task exitVerified=true")
                 browserState.readyStages.exitVerified = true
@@ -603,6 +632,21 @@ struct MuseWebView: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
         /// 支持 OAuth / 第三方登录弹窗（window.open / target="_blank"），在当前空间内加载并受导航守卫约束。
+        /// 判断弹窗链接是否属于受限 OAuth / 认证或当前 AI 域（保持在当前 Space 隔离容器内加载）。
+        static func isConfinedAuthOrAIHost(_ url: URL, currentAI: AIProvider, customHost: String?) -> Bool {
+            guard let host = url.host?.lowercased(), !host.isEmpty else { return false }
+            if currentAI.chatHosts.contains(where: { host == $0 || host.hasSuffix("." + $0) }) { return true }
+            if let ch = customHost?.lowercased(), !ch.isEmpty, (host == ch || host.hasSuffix("." + ch)) { return true }
+            let knownAuthSuffixes = [
+                "accounts.google.com", "accounts.youtube.com", "myaccount.google.com",
+                "appleid.apple.com", "github.com", "login.microsoftonline.com",
+                "meta.com", "facebook.com", "fbcdn.net"
+            ]
+            if knownAuthSuffixes.contains(where: { host == $0 || host.hasSuffix("." + $0) }) { return true }
+            let authPrefixes = ["auth.", "login.", "oauth.", "sso.", "id.", "accounts."]
+            return authPrefixes.contains(where: { host.hasPrefix($0) })
+        }
+
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
             if navigationAction.targetFrame == nil,
                let url = navigationAction.request.url,
@@ -611,8 +655,12 @@ struct MuseWebView: UIViewRepresentable {
                url.host?.isEmpty == false {
                 if let other = AIProvider.otherAI(for: url, current: space.ai, customHost: space.customHost) {
                     Task { @MainActor in state.blockedAI = other.label }
-                } else {
+                } else if Self.isConfinedAuthOrAIHost(url, currentAI: space.ai, customHost: space.customHost) {
                     webView.load(navigationAction.request)
+                } else {
+                    Task { @MainActor in
+                        UIApplication.shared.open(url)
+                    }
                 }
             }
             return nil
@@ -807,6 +855,60 @@ struct MuseWebView: UIViewRepresentable {
                (space.ai.chatHosts.contains(where: { host == $0 || host.hasSuffix("." + $0) }) ||
                 (space.customHost.map { host == $0 || host.hasSuffix("." + $0) } ?? false)) {
                 detectAccountEmail(in: webView)
+                if space.avatarImageData == nil {
+                    detectAccountAvatar(in: webView)
+                }
+            }
+        }
+
+        private func detectAccountAvatar(in webView: WKWebView) {
+            let spaceID = space.id
+            let proxy = space.proxy
+            guard space.proxyEnabled, proxy.kind != .none else { return }
+            let js = """
+            (function(){
+              try {
+                var imgs = document.querySelectorAll('img[alt*="avatar" i], img[alt*="profile" i], header img, nav img, button[aria-haspopup="menu"] img');
+                for (var i = 0; i < imgs.length; i++) {
+                  var img = imgs[i];
+                  var r = img.getBoundingClientRect();
+                  if (r.width >= 20 && r.width <= 128 && r.height >= 20 && r.height <= 128) {
+                    var src = (img.currentSrc || img.src || '').trim();
+                    if (src.indexOf('https://') === 0 || src.indexOf('data:image/') === 0) return src;
+                  }
+                }
+              } catch(_) {}
+              return '';
+            })();
+            """
+            webView.evaluateJavaScript(js) { value, _ in
+                guard let raw = value as? String, !raw.isEmpty else { return }
+                if raw.hasPrefix("data:image/") {
+                    guard let comma = raw.firstIndex(of: ",") else { return }
+                    let b64 = String(raw[raw.index(after: comma)...])
+                    if let data = Data(base64Encoded: b64) {
+                        SpaceAvatarCache.saveIfChanged(data, for: spaceID)
+                    }
+                    return
+                }
+                guard let url = URL(string: raw),
+                      url.scheme?.lowercased() == "https",
+                      let configs = try? ProxyManager.proxyConfigurations(for: proxy),
+                      !configs.isEmpty else { return }
+                Task.detached(priority: .utility) {
+                    let cfg = URLSessionConfiguration.ephemeral
+                    cfg.proxyConfigurations = configs
+                    cfg.waitsForConnectivity = false
+                    cfg.timeoutIntervalForRequest = 6
+                    cfg.timeoutIntervalForResource = 8
+                    let session = URLSession(configuration: cfg)
+                    defer { session.invalidateAndCancel() }
+                    guard let (data, resp) = try? await session.data(from: url),
+                          let http = resp as? HTTPURLResponse,
+                          (200...299).contains(http.statusCode),
+                          data.count <= SpaceAvatarCache.maxBytes else { return }
+                    SpaceAvatarCache.saveIfChanged(data, for: spaceID)
+                }
             }
         }
 
@@ -814,7 +916,7 @@ struct MuseWebView: UIViewRepresentable {
             let js = """
             (function(){
               try {
-                var re = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}/;
+                var re = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
                 var selectors = ['[data-testid*="email"]','[data-testid*="profile"]','[aria-label*="@"]','button[aria-haspopup="menu"]'];
                 for (var i = 0; i < selectors.length; i++) {
                   var els = document.querySelectorAll(selectors[i]);
