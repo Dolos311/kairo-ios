@@ -58,6 +58,10 @@ struct SubscriptionsView: View {
                                     Text("跳过 \(sub.skipped.count) 个节点")
                                         .font(.caption).foregroundStyle(.orange)
                                 }
+                                if let err = subscriptionStore.lastRefreshErrors[sub.id] {
+                                    Text("更新失败：\(err)")
+                                        .font(.caption).foregroundStyle(.red).lineLimit(1)
+                                }
                             }
                         }
                         .swipeActions {
@@ -66,9 +70,19 @@ struct SubscriptionsView: View {
                             } label: {
                                 Label("删除", systemImage: "trash")
                             }
+                            Button {
+                                Task { await refreshOne(sub) }
+                            } label: {
+                                Label("更新", systemImage: "arrow.clockwise")
+                            }
+                            .tint(.blue)
                         }
-                        // 长按订阅，测它下面所有节点。
                         .contextMenu {
+                            Button {
+                                Task { await refreshOne(sub) }
+                            } label: {
+                                Label("更新订阅", systemImage: "arrow.clockwise")
+                            }
                             Button("测速") {
                                 Task { await speedTestStore.testAll(nodes: sub.nodes) }
                             }
@@ -92,6 +106,17 @@ struct SubscriptionsView: View {
                 }
                 .disabled(subscriptionStore.subscriptions.isEmpty || refreshing || importing)
             }
+        }
+    }
+
+    private func refreshOne(_ sub: Subscription) async {
+        refreshing = true
+        defer { refreshing = false }
+        do {
+            let count = try await subscriptionStore.refresh(sub)
+            importMessage = "「\(sub.name)」已更新，当前 \(count) 个节点。"
+        } catch {
+            importMessage = "「\(sub.name)」更新失败：\(error.localizedDescription)"
         }
     }
 
@@ -137,6 +162,8 @@ private struct SubscriptionDetailView: View {
     let subscription: Subscription
     @State private var switchingNodeID: UUID?
     @State private var errorMessage: String?
+    @State private var infoMessage: String?
+    @State private var isRefreshingSub = false
     @State private var pendingInsecureNode: ProxyNode?
     @State private var onlyShowAvailable = false
     @State private var testTargetAI: AIProvider? = nil
@@ -150,7 +177,34 @@ private struct SubscriptionDetailView: View {
             if let errorMessage {
                 Text(errorMessage).font(.footnote).foregroundStyle(.red)
             }
+            if let infoMessage {
+                Text(infoMessage).font(.footnote).foregroundStyle(.secondary)
+            }
             Section {
+                Button {
+                    Task {
+                        isRefreshingSub = true
+                        errorMessage = nil
+                        infoMessage = nil
+                        defer { isRefreshingSub = false }
+                        do {
+                            let count = try await subscriptionStore.refresh(liveSubscription)
+                            infoMessage = "已更新订阅，当前 \(count) 个节点。"
+                        } catch {
+                            errorMessage = "更新订阅失败：\(error.localizedDescription)"
+                        }
+                    }
+                } label: {
+                    if isRefreshingSub {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("正在更新订阅…")
+                        }
+                    } else {
+                        Label("更新此订阅", systemImage: "arrow.clockwise")
+                    }
+                }
+                .disabled(isRefreshingSub)
                 Picker("测速目标", selection: $testTargetAI) {
                     Text("通用（快速探针）").tag(AIProvider?.none)
                     ForEach([AIProvider.muse, .chatgpt, .claude, .grok], id: \.self) { provider in
@@ -174,7 +228,8 @@ private struct SubscriptionDetailView: View {
                     if case .failed = speedTestStore.result(for: node.id) { return true }
                     return false
                 }()
-                let unavailable = !regionSupported || isFailed
+                let isQuarantined = node.quarantined
+                let unavailable = isQuarantined || !regionSupported || isFailed
                 Button {
                     if node.skipCertVerify && !node.allowInsecureConfirmed {
                         pendingInsecureNode = node
@@ -197,7 +252,10 @@ private struct SubscriptionDetailView: View {
                                     .font(.caption2)
                                     .foregroundStyle(.orange)
                             }
-                            if !regionSupported {
+                            if isQuarantined {
+                                Text("已隔离 · 不会自动切换或选中")
+                                    .font(.caption).foregroundStyle(.orange)
+                            } else if !regionSupported {
                                 Text("不可用 · AI 不支持该地区（\(node.country ?? "受限")）")
                                     .font(.caption).foregroundStyle(.red)
                             } else if isFailed {
@@ -222,6 +280,13 @@ private struct SubscriptionDetailView: View {
                     Button("测速") {
                         Task { await speedTestStore.test(node: node, targetURL: testTargetAI?.homepageURL) }
                     }
+                    Button(node.quarantined ? "解除隔离" : "隔离此节点", role: node.quarantined ? nil : .destructive) {
+                        do {
+                            try subscriptionStore.setQuarantined(!node.quarantined, for: node.id, in: subscription.id)
+                        } catch {
+                            errorMessage = "更新节点隔离状态失败：\(error.localizedDescription)"
+                        }
+                    }
                     if node.skipCertVerify {
                         Button(node.allowInsecureConfirmed ? "恢复代理 TLS 证书校验" : "确认跳过代理 TLS 证书校验") {
                             do {
@@ -231,6 +296,16 @@ private struct SubscriptionDetailView: View {
                             }
                         }
                     }
+                }
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    Button(node.quarantined ? "解除隔离" : "隔离") {
+                        do {
+                            try subscriptionStore.setQuarantined(!node.quarantined, for: node.id, in: subscription.id)
+                        } catch {
+                            errorMessage = "更新节点隔离状态失败：\(error.localizedDescription)"
+                        }
+                    }
+                    .tint(node.quarantined ? .green : .orange)
                 }
             }
             // 跳过的节点：名字 + 为什么，列出来。
