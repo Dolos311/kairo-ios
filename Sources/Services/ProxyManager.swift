@@ -334,7 +334,22 @@ enum ProxyManager {
         let latencyMs: Int?
         let isProxyOrHosting: Bool
         let isTor: Bool
+        let errorNote: String?
         var id: String { sourceName }
+
+        init(sourceName: String, ip: String?, countryCode: String?, city: String?, timeZoneID: String?, asnOrg: String?, asnType: String?, latencyMs: Int?, isProxyOrHosting: Bool, isTor: Bool, errorNote: String? = nil) {
+            self.sourceName = sourceName
+            self.ip = ip
+            self.countryCode = countryCode
+            self.city = city
+            self.timeZoneID = timeZoneID
+            self.asnOrg = asnOrg
+            self.asnType = asnType
+            self.latencyMs = latencyMs
+            self.isProxyOrHosting = isProxyOrHosting
+            self.isTor = isTor
+            self.errorNote = errorNote
+        }
     }
 
     struct IPPurityReport: Sendable, Equatable {
@@ -809,6 +824,60 @@ enum ProxyManager {
         )
     }
 
+    /// 跨空间出口 IP 冲突检测：返回其他已锚定同一出口 IP 的空间名称列表。
+    static func detectExitIPCollisions(for spaceID: UUID, exitIP: String, among spaces: [Space]) -> [String] {
+        let normalized = exitIP.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty else { return [] }
+        return spaces.compactMap { other in
+            guard other.id != spaceID,
+                  let pinned = other.pinnedExitIP?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                  !pinned.isEmpty,
+                  pinned == normalized else { return nil }
+            return other.name
+        }
+    }
+
+    /// 判断代理错误是否为致命错误（鉴权失败/端口拒绝/域名无法解析），遇到时跳过后续多源重试。
+    static func isFatalProxyError(_ message: String) -> Bool {
+        let lower = message.lowercased()
+        return lower.contains("407")
+            || lower.contains("proxy authentication")
+            || lower.contains("econnrefused")
+            || lower.contains("connection refused")
+            || lower.contains("enotfound")
+            || lower.contains("eai_again")
+            || lower.contains("no such host")
+            || lower.contains("authentication failed")
+            || lower.contains("socks") && (lower.contains("auth") || lower.contains("rejected"))
+            || lower.contains("invalid proxy")
+    }
+
+    /// 将底层代理探测错误映射为简洁可读的中文原因。
+    static func formatProbeError(_ raw: String) -> String {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return "节点不通或请求超时" }
+        let lower = text.lowercased()
+        if lower.contains("407") || lower.contains("proxy authentication") || (lower.contains("socks") && lower.contains("auth")) {
+            return "代理鉴权失败（407 / 账号密码无效）"
+        }
+        if lower.contains("econnrefused") || lower.contains("connection refused") {
+            return "节点拒绝连接（请检查地址与端口）"
+        }
+        if lower.contains("enotfound") || lower.contains("eai_again") || lower.contains("no such host") {
+            return "无法解析节点域名"
+        }
+        if lower.contains("timed out") || lower.contains("timeout") || lower.contains("超时") {
+            return "连接超时"
+        }
+        if lower.contains("tls") || lower.contains("ssl") || lower.contains("certificate") || lower.contains("handshake") {
+            return "TLS 握手或证书校验失败"
+        }
+        if lower.contains("reset") || lower.contains("hang up") || lower.contains("broken pipe") {
+            return "连接被节点重置"
+        }
+        return text
+    }
+
     static func checkIPPurity(proxy: ProxyConfig) async -> IPPurityReport {
         guard let configs = try? proxyConfigurations(for: proxy), !configs.isEmpty else {
             return IPPurityReport(
@@ -819,12 +888,12 @@ enum ProxyManager {
         let sessionConfig = URLSessionConfiguration.ephemeral
         sessionConfig.proxyConfigurations = configs
         sessionConfig.waitsForConnectivity = false
-        sessionConfig.timeoutIntervalForRequest = 8.0
-        sessionConfig.timeoutIntervalForResource = 10.0
+        sessionConfig.timeoutIntervalForRequest = 10.0
+        sessionConfig.timeoutIntervalForResource = 12.0
         let session = URLSession(configuration: sessionConfig)
         defer { session.invalidateAndCancel() }
 
-        let findings: [IPSourceFinding] = await withTaskGroup(of: IPSourceFinding?.self) { group in
+        var findings: [IPSourceFinding] = await withTaskGroup(of: IPSourceFinding?.self) { group in
             group.addTask { await fetchCloudflareTrace(session: session) }
             group.addTask { await fetchIPWhoIs(session: session) }
             group.addTask { await fetchIPInfo(session: session) }
@@ -836,7 +905,33 @@ enum ProxyManager {
             return collected
         }
 
-        let valid = findings.filter { $0.ip != nil || $0.countryCode != nil }
+        var valid = findings.filter { $0.ip != nil || $0.countryCode != nil }
+        let sawFatal = findings.contains { f in
+            f.ip == nil && f.countryCode == nil && isFatalProxyError(f.errorNote ?? "")
+        }
+        if sawFatal && valid.isEmpty {
+            let reason = findings.compactMap(\.errorNote).first.map(formatProbeError) ?? "代理鉴权或连接失败"
+            return IPPurityReport(
+                exitIP: nil, countryCode: nil, city: nil, timeZoneID: nil, asnOrg: nil,
+                findings: findings,
+                blockedReason: "\(reason)，已断开不直连",
+                riskWarnings: []
+            )
+        }
+        if valid.isEmpty && !sawFatal {
+            // 代理刚冷启动时首轮 TLS 握手易抖动，仅在非致命错误时补做 1 次轻量双源重试。
+            let retryFindings: [IPSourceFinding] = await withTaskGroup(of: IPSourceFinding?.self) { group in
+                group.addTask { await fetchCloudflareTrace(session: session) }
+                group.addTask { await fetchIPInfo(session: session) }
+                var collected: [IPSourceFinding] = []
+                for await item in group {
+                    if let item { collected.append(item) }
+                }
+                return collected
+            }
+            findings.append(contentsOf: retryFindings)
+            valid = findings.filter { $0.ip != nil || $0.countryCode != nil }
+        }
         guard !valid.isEmpty else {
             return IPPurityReport(
                 exitIP: nil, countryCode: nil, city: nil, timeZoneID: nil, asnOrg: nil,
@@ -927,9 +1022,26 @@ enum ProxyManager {
 
     nonisolated private static func fetchCloudflareTrace(session: URLSession) async -> IPSourceFinding? {
         let start = Date()
-        guard let url = URL(string: "https://1.1.1.1/cdn-cgi/trace"),
-              let (data, resp) = try? await session.data(from: url),
-              (resp as? HTTPURLResponse)?.statusCode == 200,
+        guard let url = URL(string: "https://1.1.1.1/cdn-cgi/trace") else { return nil }
+        let data: Data
+        let resp: URLResponse
+        do {
+            (data, resp) = try await session.data(from: url)
+        } catch {
+            let msg = error.localizedDescription
+            if isFatalProxyError(msg) {
+                return IPSourceFinding(sourceName: "Cloudflare", ip: nil, countryCode: nil,
+                                       city: nil, timeZoneID: nil, asnOrg: nil, asnType: nil, latencyMs: nil,
+                                       isProxyOrHosting: false, isTor: false, errorNote: msg)
+            }
+            return nil
+        }
+        if let http = resp as? HTTPURLResponse, http.statusCode == 407 {
+            return IPSourceFinding(sourceName: "Cloudflare", ip: nil, countryCode: nil,
+                                   city: nil, timeZoneID: nil, asnOrg: nil, asnType: nil, latencyMs: nil,
+                                   isProxyOrHosting: false, isTor: false, errorNote: "407 Proxy Authentication Required")
+        }
+        guard (resp as? HTTPURLResponse)?.statusCode == 200,
               let text = String(data: data, encoding: .utf8) else { return nil }
         let ms = Int(Date().timeIntervalSince(start) * 1000)
         var ip: String?
@@ -1169,6 +1281,8 @@ struct ProxyNode: Identifiable, Codable, Equatable {
     var skipCertVerify: Bool = false
     /// v0.7.2：默认严格校验证书；仅当订阅要求 skipCertVerify 且用户显式确认后才允许关闭代理 TLS 证书校验。
     var allowInsecureConfirmed: Bool = false
+    /// v0.8.4：异常节点隔离标记；隔离后不可被手动或自动选中，可随时解除。
+    var quarantined: Bool = false
     // VLESS Reality（2026-12-03 加的，修“所有 VLESS 全超时”）：
     // 很多 VLESS 节点用 Reality——握手看起来和正常网站一模一样，
     // 服务器拿公钥验客户端。没有这三个字段，内核就按普通 TLS
@@ -1246,6 +1360,7 @@ struct ProxyNode: Identifiable, Codable, Equatable {
         alterId: Int = 0,
         skipCertVerify: Bool = false,
         allowInsecureConfirmed: Bool = false,
+        quarantined: Bool = false,
         realityPublicKey: String? = nil,
         realityShortID: String? = nil,
         utlsFingerprint: String? = nil
@@ -1274,6 +1389,7 @@ struct ProxyNode: Identifiable, Codable, Equatable {
         self.alterId = alterId
         self.skipCertVerify = skipCertVerify
         self.allowInsecureConfirmed = allowInsecureConfirmed
+        self.quarantined = quarantined
         self.realityPublicKey = realityPublicKey
         self.realityShortID = realityShortID
         self.utlsFingerprint = utlsFingerprint
@@ -1305,6 +1421,7 @@ struct ProxyNode: Identifiable, Codable, Equatable {
         alterId = try c.decodeIfPresent(Int.self, forKey: .alterId) ?? 0
         skipCertVerify = try c.decodeIfPresent(Bool.self, forKey: .skipCertVerify) ?? false
         allowInsecureConfirmed = try c.decodeIfPresent(Bool.self, forKey: .allowInsecureConfirmed) ?? false
+        quarantined = try c.decodeIfPresent(Bool.self, forKey: .quarantined) ?? false
         realityPublicKey = try c.decodeIfPresent(String.self, forKey: .realityPublicKey)
         realityShortID = try c.decodeIfPresent(String.self, forKey: .realityShortID)
         utlsFingerprint = try c.decodeIfPresent(String.self, forKey: .utlsFingerprint)
