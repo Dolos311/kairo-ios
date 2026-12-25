@@ -179,7 +179,7 @@ struct ContentView: View {
                         .padding(.trailing, 10)
                         .frame(height: 34)
                         .fixedSize()
-                        .glassEffect(.regular.interactive(), in: .capsule)
+                        .glassEffect(.regular, in: .capsule)
                         .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
@@ -189,9 +189,9 @@ struct ContentView: View {
                             Color.clear.preference(key: FloatingOrbSizePreferenceKey.self, value: proxy.size)
                         }
                     }
-                    // 使用固定容器坐标系 + highPriorityGesture，避免 Menu 吞掉长距离拖动或 .position 导致坐标系漂移。
-                    .highPriorityGesture(
-                        DragGesture(minimumDistance: 4, coordinateSpace: .named("orbArea"))
+                    // 使用 simultaneousGesture + 较大阈值，避免启动瞬间抢占 Menu 点按导致手势/菜单冲突闪退。
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 10, coordinateSpace: .named("orbArea"))
                             .updating($dragTranslation) { value, state, _ in
                                 state = value.translation
                             }
@@ -373,7 +373,10 @@ struct ContentView: View {
         let img = renderer.image { ctx in
             let rect = CGRect(origin: .zero, size: CGSize(width: size, height: size))
             UIBezierPath(ovalIn: rect).addClip()
-            if let data = space.avatarImageData, let raw = UIImage(data: data) {
+            if let data = space.avatarImageData,
+               let raw = UIImage(data: data),
+               raw.size.width > 0,
+               raw.size.height > 0 {
                 let scale = max(size / raw.size.width, size / raw.size.height)
                 let w = raw.size.width * scale
                 let h = raw.size.height * scale
