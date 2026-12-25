@@ -722,8 +722,8 @@ final class SpaceStore: ObservableObject {
                 }
                 return normalized
             }
-            activeSpaceID = spaces.max(by: { ($0.lastUsedAt ?? $0.createdAt) < ($1.lastUsedAt ?? $1.createdAt) })?.id
-            refreshExitIPCollisions() ?? spaces.first?.id
+            activeSpaceID = spaces.max(by: { ($0.lastUsedAt ?? $0.createdAt) < ($1.lastUsedAt ?? $1.createdAt) })?.id ?? spaces.first?.id
+            refreshExitIPCollisions()
             if !SecureFileStore.isEncrypted(fileURL) || decoded.contains(where: { !$0.setupConfirmed }) || needsPortMigration {
                 save()
             }
