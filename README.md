@@ -1,5 +1,7 @@
 # Kairo
 
+[简体中文](README.md) | [English](README.en.md)
+
 > iOS 多账号 AI 浏览器：一个空间，一个账号，一个 AI。原生登录、独立隔离、失败即离线。
 
 Kairo 是一款原生 iOS 26+ 浏览器（SwiftUI + 系统 WebKit），专为多账号
