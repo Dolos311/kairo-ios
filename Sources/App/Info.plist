@@ -9,9 +9,9 @@
     <key>CFBundleName</key>
     <string>Kairo</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.8.2</string>
+    <string>0.8.4</string>
     <key>CFBundleVersion</key>
-    <string>82</string>
+    <string>84</string>
     <key>UIFileSharingEnabled</key>
     <false/>
     <key>LSSupportsOpeningDocumentsInPlace</key>
