@@ -16,6 +16,7 @@ import WebKit
 final class SubscriptionStore: ObservableObject {
     @Published private(set) var subscriptions: [Subscription] = []
     @Published private(set) var persistenceError: String?
+    @Published private(set) var lastRefreshErrors: [UUID: String] = [:]
     private var persistenceLocked = false
     private var inFlightImports: [String: Task<Subscription, Error>] = [:]
 
@@ -100,9 +101,35 @@ final class SubscriptionStore: ObservableObject {
         }
     }
 
+    func setQuarantined(_ quarantined: Bool, for nodeID: UUID, in subscriptionID: UUID) throws {
+        guard let subIdx = subscriptions.firstIndex(where: { $0.id == subscriptionID }),
+              let nodeIdx = subscriptions[subIdx].nodes.firstIndex(where: { $0.id == nodeID }) else { return }
+        let backup = subscriptions
+        subscriptions[subIdx].nodes[nodeIdx].quarantined = quarantined
+        do {
+            try saveOrThrow()
+            RuntimeAuditLog.shared.record(
+                module: "NodeQuarantine",
+                status: quarantined ? .warn : .ok,
+                detail: "node=\(subscriptions[subIdx].nodes[nodeIdx].label) quarantined=\(quarantined)"
+            )
+        } catch {
+            subscriptions = backup
+            throw error
+        }
+    }
+
     func refresh(_ subscription: Subscription) async throws -> Int {
-        let sub = try await importSubscription(urlString: subscription.url.absoluteString, name: subscription.name)
-        return sub.nodes.count
+        do {
+            let sub = try await importSubscription(urlString: subscription.url.absoluteString, name: subscription.name)
+            lastRefreshErrors.removeValue(forKey: subscription.id)
+            RuntimeAuditLog.shared.record(module: "SubRefresh", status: .ok, detail: "name=\(sub.name) nodes=\(sub.nodes.count)")
+            return sub.nodes.count
+        } catch {
+            lastRefreshErrors[subscription.id] = error.localizedDescription
+            RuntimeAuditLog.shared.record(module: "SubRefresh", status: .warn, detail: "name=\(subscription.name) err=\(error.localizedDescription)")
+            throw error
+        }
     }
 
     /// 打开 App 时调一次：超过 autoUpdateHours（默认 12 小时）没更新的
