@@ -2583,4 +2583,41 @@ final class KairoP4SentinelTests: XCTestCase {
         XCTAssertEqual(resolved.username, "u-seed99")
         XCTAssertEqual(resolved.password, "p-seed99")
     }
+
+    func testExitIPCollisionDetection() {
+        var a = Space(name: "主号", emoji: "😀", fingerprint: .defaultEnglish(), proxy: .none)
+        a.pinnedExitIP = "203.0.113.10"
+        var b = Space(name: "副号", emoji: "😎", fingerprint: .defaultEnglish(), proxy: .none)
+        b.pinnedExitIP = "203.0.113.10"
+        var c = Space(name: "独立号", emoji: "🤖", fingerprint: .defaultEnglish(), proxy: .none)
+        c.pinnedExitIP = "198.51.100.7"
+        let hits = ProxyManager.detectExitIPCollisions(for: a.id, exitIP: "203.0.113.10", among: [a, b, c])
+        XCTAssertEqual(hits, ["副号"])
+        XCTAssertTrue(ProxyManager.detectExitIPCollisions(for: c.id, exitIP: "198.51.100.7", among: [a, b, c]).isEmpty)
+    }
+
+    func testFatalProxyErrorAndFormatting() {
+        XCTAssertTrue(ProxyManager.isFatalProxyError("407 Proxy Authentication Required"))
+        XCTAssertTrue(ProxyManager.isFatalProxyError("ECONNREFUSED 127.0.0.1:7890"))
+        XCTAssertFalse(ProxyManager.isFatalProxyError("The request timed out."))
+        XCTAssertEqual(ProxyManager.formatProbeError("407 Proxy Authentication Required"), "代理鉴权失败（407 / 账号密码无效）")
+        XCTAssertEqual(ProxyManager.formatProbeError("request timed out"), "连接超时")
+    }
+
+    func testOAuthPopupHostConfinement() {
+        XCTAssertTrue(MuseWebView.Coordinator.isConfinedAuthOrAIHost(URL(string: "https://accounts.google.com/o/oauth2/v2/auth")!, currentAI: .muse, customHost: nil))
+        XCTAssertTrue(MuseWebView.Coordinator.isConfinedAuthOrAIHost(URL(string: "https://auth.openai.com/login")!, currentAI: .chatgpt, customHost: nil))
+        XCTAssertFalse(MuseWebView.Coordinator.isConfinedAuthOrAIHost(URL(string: "https://example.org/docs")!, currentAI: .muse, customHost: nil))
+    }
+
+    func testProxyNodeQuarantineDefaultsFalse() throws {
+        let node = ProxyNode(id: UUID(), label: "US-1", kind: .local, proto: "vless", host: "1.2.3.4", port: 443, needsCore: true)
+        XCTAssertFalse(node.quarantined)
+        let data = try JSONEncoder().encode(node)
+        var obj = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        obj.removeValue(forKey: "quarantined")
+        let legacyData = try JSONSerialization.data(withJSONObject: obj)
+        let decoded = try JSONDecoder().decode(ProxyNode.self, from: legacyData)
+        XCTAssertFalse(decoded.quarantined)
+    }
 }
