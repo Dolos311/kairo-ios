@@ -103,3 +103,17 @@ Kairo 是独立的浏览器工具，与 Meta、OpenAI、Anthropic、xAI 等
 AI 服务提供方无任何隶属或背书关系。使用时请遵守各平台的服务条款
 及所在地区法律法规；隔离与防关联机制旨在保护账号边界与隐私，
 不构成对平台风控策略的绝对免疫保证。
+
+## 贡献者
+
+- Dolos311
+- Gemini
+
+完整名单见 `CONTRIBUTORS.md`。
+
+## 协议
+
+本项目采用 [GNU General Public License v3.0](LICENSE)（GPL-3.0）开源。
+GPL-3.0 允许商业使用；使用、修改与分发时须遵守 GPL-3.0 的条款，
+包括保留版权与许可声明，并在分发时提供对应源码。
+项目内嵌的 sing-box libbox 同样采用 GPL-3.0。
