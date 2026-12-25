@@ -21,6 +21,14 @@ final class SpaceStore: ObservableObject {
 
     @Published private(set) var spaces: [Space] = []
     @Published private(set) var activeSpaceID: UUID?
+    /// 递增切换序号：防止快速连续切空间时，旧异步代理/校验回调覆盖当前空间状态。
+    @Published private(set) var switchSeq: UInt64 = 0
+    /// 当前空间出口 IP 与其他空间的碰撞提醒（空数组表示无碰撞）。
+    @Published private(set) var exitIPCollisions: [UUID: [String]] = [:]
+
+    func isCurrentSwitch(_ seq: UInt64, spaceID: UUID) -> Bool {
+        switchSeq == seq && activeSpaceID == spaceID
+    }
     @Published private(set) var persistenceError: String?
     @Published private(set) var externalVPNReport: ProxyManager.ExternalVPNReport = ProxyManager.detectExternalVPN()
     private var persistenceLocked = false
@@ -155,13 +163,34 @@ final class SpaceStore: ObservableObject {
     /// 换代理就是打开代理：选了节点，开关就是开的。
     /// 换完调用方刷新网页即可；失败（比如节点不通）时空间保持离线，
     /// 不会悄悄直连。
+    /// 重新计算全部空间之间的出口 IP 碰撞表（新增/更新/删除/启动时统一调用）。
+    private func refreshExitIPCollisions(logFor spaceID: UUID? = nil) {
+        var next: [UUID: [String]] = [:]
+        for sp in spaces {
+            guard let ip = sp.pinnedExitIP, !ip.isEmpty else { continue }
+            let hits = ProxyManager.detectExitIPCollisions(for: sp.id, exitIP: ip, among: spaces)
+            if !hits.isEmpty {
+                next[sp.id] = hits
+            }
+        }
+        exitIPCollisions = next
+        if let sid = spaceID,
+           let hits = next[sid],
+           let name = spaces.first(where: { $0.id == sid })?.name {
+            RuntimeAuditLog.shared.record(module: "ExitCollision", status: .warn, detail: "space=\(name) sharesIPWith=\(hits.joined(separator: ","))")
+        }
+    }
+
     func updatePinnedExitIP(_ ip: String, countryCode: String? = nil, for spaceID: UUID) {
         guard let i = spaces.firstIndex(where: { $0.id == spaceID }) else { return }
         let cc = countryCode?.uppercased()
-        guard spaces[i].pinnedExitIP != ip || (cc != nil && spaces[i].pinnedExitCountry != cc) else { return }
-        spaces[i].pinnedExitIP = ip
-        if let cc { spaces[i].pinnedExitCountry = cc }
-        save()
+        let changed = spaces[i].pinnedExitIP != ip || (cc != nil && spaces[i].pinnedExitCountry != cc)
+        if changed {
+            spaces[i].pinnedExitIP = ip
+            if let cc { spaces[i].pinnedExitCountry = cc }
+            save()
+        }
+        refreshExitIPCollisions(logFor: spaceID)
     }
 
     func updateAccountEmail(_ email: String?, for spaceID: UUID) {
@@ -202,6 +231,7 @@ final class SpaceStore: ObservableObject {
             sub.nodes.map { (subID: sub.id, node: $0) }
         }.filter { item in
             let node = item.node
+            guard !node.quarantined else { return false }
             guard node.label != space.proxy.nodeLabel else { return false }
             guard AIRegionPolicy.isSupported(countryCode: node.country) else { return false }
             if case .failed = speedTestStore.result(for: node.id) { return false }
@@ -559,6 +589,7 @@ final class SpaceStore: ObservableObject {
         if activeSpaceID == space.id { activeSpaceID = spaces.max(by: { ($0.lastUsedAt ?? $0.createdAt) < ($1.lastUsedAt ?? $1.createdAt) })?.id ?? spaces.first?.id }
         do {
             try saveOrThrow()
+            refreshExitIPCollisions()
         } catch {
             spaces = backupSpaces
             activeSpaceID = backupActive
@@ -602,6 +633,7 @@ final class SpaceStore: ObservableObject {
         if let prevID = activeSpaceID, let prevTask = recoveryTasks.removeValue(forKey: prevID) {
             prevTask.cancel()
         }
+        switchSeq &+= 1
         _ = SwitchDiagnostics.shared.beginSwitch(from: activeSpace, to: space)
         // 仅当目标空间不使用本地内核时关停内核；同用本地内核时由 startCore 判断是否热复用同一隧道。
         if !space.proxyEnabled || space.proxy.kind != .local {
@@ -690,7 +722,8 @@ final class SpaceStore: ObservableObject {
                 }
                 return normalized
             }
-            activeSpaceID = spaces.max(by: { ($0.lastUsedAt ?? $0.createdAt) < ($1.lastUsedAt ?? $1.createdAt) })?.id ?? spaces.first?.id
+            activeSpaceID = spaces.max(by: { ($0.lastUsedAt ?? $0.createdAt) < ($1.lastUsedAt ?? $1.createdAt) })?.id
+            refreshExitIPCollisions() ?? spaces.first?.id
             if !SecureFileStore.isEncrypted(fileURL) || decoded.contains(where: { !$0.setupConfirmed }) || needsPortMigration {
                 save()
             }
