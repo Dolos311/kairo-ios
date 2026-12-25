@@ -683,7 +683,7 @@ final class CoreManager: ObservableObject {
     }
 
     func runTestNode(_ node: ProxyNode, targetURL: String? = nil) async -> (ms: Int?, error: String?) {
-        guard let tcpMs = await SpeedTester.tcpLatency(host: node.host, port: node.port, timeout: 1.8) else {
+        guard let tcpMs = await SpeedTester.tcpLatency(host: node.host, port: node.port, timeout: 2.8) else {
             return (nil, "连不上节点服务器")
         }
         do { try await ensureSetup() } catch {
@@ -788,7 +788,7 @@ final class CoreManager: ObservableObject {
     /// 我们不测 Google 服务。也不用测两次取第二次：
     /// 每次 /delay 都重新 Dial（没开 multiplex 就没有 warm-up、
     /// 没有连接复用），测两遍只是两遍冷启动，数字不会变暖。
-    private func clashAPIDelay(targetURL: String = "https://detectportal.firefox.com/success.txt", timeoutMs: Int = 4500) async -> (ms: Int?, apiUp: Bool) {
+    private func clashAPIDelay(targetURL: String = "https://detectportal.firefox.com/success.txt", timeoutMs: Int = 7500) async -> (ms: Int?, apiUp: Bool) {
         var components = URLComponents()
         components.scheme = "http"
         components.host = "127.0.0.1"
@@ -800,12 +800,12 @@ final class CoreManager: ObservableObject {
         ]
         guard let url = components.url else { return (nil, false) }
         let sessionConfig = URLSessionConfiguration.ephemeral
-        sessionConfig.timeoutIntervalForRequest = 6
+        sessionConfig.timeoutIntervalForRequest = 9
         let session = URLSession(configuration: sessionConfig)
         defer { session.invalidateAndCancel() }
-        for attempt in 0..<8 {
+        for attempt in 0..<10 {
             if attempt > 0 {
-                try? await Task.sleep(nanoseconds: 200_000_000)
+                try? await Task.sleep(nanoseconds: 250_000_000)
             }
             do {
                 let (data, response) = try await session.data(from: url)
@@ -843,12 +843,13 @@ final class CoreManager: ObservableObject {
         (state, spaceServerOwner, activeSpaceParams?.localPort, activeSpaceParams?.node.label)
     }
 
-    func stopCore(for space: Space) {
+    func stopCore(for space: Space, reason: String = "manual_or_error") {
         if let active = activeSpaceParams, active.id == space.id {
             invalidateNodeVerification(for: active.node)
         }
         guard spaceServerOwner == space.id || (startCoreBusy && spaceServerOwner == nil) else { return }
         coreOperationEpoch &+= 1
+        RuntimeAuditLog.shared.record(module: "CoreStop", status: .inactive, detail: "space=\(space.name) reason=\(reason)")
         guard spaceServerOwner == space.id, let box = spaceServer else {
             activeSpaceParams = nil
             spaceServerOwner = nil
@@ -866,8 +867,7 @@ final class CoreManager: ObservableObject {
         state = .stopped
     }
 
-    /// 切空间时旧空间的内核不用留着：下一个空间会重载配置。
-    func stopSpaceCore() {
+    func stopSpaceCore(reason: String = "switch_or_reset") {
         coreOperationEpoch &+= 1
         keepAliveGeneration &+= 1
         keepAliveTask?.cancel()
@@ -877,6 +877,7 @@ final class CoreManager: ObservableObject {
             state = .stopped
             return
         }
+        RuntimeAuditLog.shared.record(module: "CoreStop", status: .inactive, detail: "spaceCore reason=\(reason)")
         state = .stopping
         spaceServer = nil
         spaceServerOwner = nil
