@@ -916,7 +916,7 @@ struct MuseWebView: UIViewRepresentable {
             let js = """
             (function(){
               try {
-                var re = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
+                var re = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}/;
                 var selectors = ['[data-testid*="email"]','[data-testid*="profile"]','[aria-label*="@"]','button[aria-haspopup="menu"]'];
                 for (var i = 0; i < selectors.length; i++) {
                   var els = document.querySelectorAll(selectors[i]);
