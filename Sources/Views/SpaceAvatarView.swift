@@ -5,7 +5,7 @@ import CryptoKit
 enum SpaceAvatarCache {
     static let maxBytes = 512 * 1024
     private static let lock = NSLock()
-    private static var memory: [UUID: UIImage] = [:]
+    nonisolated(unsafe) private static var memory: [UUID: UIImage] = [:]
 
     private static var cacheDir: URL? {
         guard let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
