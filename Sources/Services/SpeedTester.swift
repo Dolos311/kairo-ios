@@ -96,33 +96,39 @@ final class SpeedTestStore: ObservableObject {
     func result(for nodeID: UUID) -> Result? { results[nodeID] }
 
     func isUnavailable(_ node: ProxyNode) -> Bool {
+        if node.quarantined { return true }
         guard AIRegionPolicy.isSupported(countryCode: node.country) else { return true }
         if case .failed = results[node.id] { return true }
         return false
     }
 
     func test(node: ProxyNode, targetURL: String? = nil) async {
+        if node.quarantined {
+            results[node.id] = .failed("节点已隔离")
+            return
+        }
         results[node.id] = .testing
         if node.needsCore {
             let (ms, error) = await CoreManager.shared.testNode(node, targetURL: targetURL)
             if let ms {
                 results[node.id] = .ms(ms)
             } else {
-                results[node.id] = .failed(error ?? "节点不通")
+                results[node.id] = .failed(ProxyManager.formatProbeError(error ?? "节点不通"))
             }
         } else {
-            let ms = await SpeedTester.tcpLatency(host: node.host, port: node.port, timeout: 2.5)
+            let ms = await SpeedTester.tcpLatency(host: node.host, port: node.port, timeout: 3.5)
             results[node.id] = ms.map { .ms($0) } ?? .failed("节点不通或请求超时")
         }
     }
 
-    /// 加速批量测速：并行 TCP 预筛（1.8s）淘汰死节点，存活节点按 TCP 延迟从快到慢串行走内核探测。
+    /// 加速批量测速：并行 TCP 预筛（2.8s）淘汰死节点，存活节点按 TCP 延迟从快到慢串行走内核探测。
     func testAll(nodes: [ProxyNode], targetURL: String? = nil) async {
-        for node in nodes {
+        let activeNodes = nodes.filter { !$0.quarantined }
+        for node in activeNodes {
             results[node.id] = .testing
         }
-        let direct = nodes.filter { !$0.needsCore }
-        let core = nodes.filter { $0.needsCore }
+        let direct = activeNodes.filter { !$0.needsCore }
+        let core = activeNodes.filter { $0.needsCore }
         let survivors: [(node: ProxyNode, tcpMs: Int)] = await withTaskGroup(of: (ProxyNode, Int)?.self) { group in
             for node in direct {
                 group.addTask {
@@ -132,7 +138,7 @@ final class SpeedTestStore: ObservableObject {
             }
             for node in core {
                 group.addTask {
-                    if let tcpMs = await SpeedTester.tcpLatency(host: node.host, port: node.port, timeout: 1.8) {
+                    if let tcpMs = await SpeedTester.tcpLatency(host: node.host, port: node.port, timeout: 2.8) {
                         return (node, tcpMs)
                     }
                     await MainActor.run { self.results[node.id] = .failed("连不上节点服务器") }
