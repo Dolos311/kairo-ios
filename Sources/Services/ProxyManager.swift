@@ -838,7 +838,7 @@ enum ProxyManager {
     }
 
     /// 判断代理错误是否为致命错误（鉴权失败/端口拒绝/域名无法解析），遇到时跳过后续多源重试。
-    static func isFatalProxyError(_ message: String) -> Bool {
+    nonisolated static func isFatalProxyError(_ message: String) -> Bool {
         let lower = message.lowercased()
         return lower.contains("407")
             || lower.contains("proxy authentication")
@@ -853,7 +853,7 @@ enum ProxyManager {
     }
 
     /// 将底层代理探测错误映射为简洁可读的中文原因。
-    static func formatProbeError(_ raw: String) -> String {
+    nonisolated static func formatProbeError(_ raw: String) -> String {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return "节点不通或请求超时" }
         let lower = text.lowercased()
